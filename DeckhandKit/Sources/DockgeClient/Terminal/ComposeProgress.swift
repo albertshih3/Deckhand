@@ -1,3 +1,5 @@
+import Foundation
+
 /// Structured progress for a running compose action, parsed from the output
 /// Dockge streams for it (`docker compose pull`, `up`, `stop`, `restart`, `down`).
 ///

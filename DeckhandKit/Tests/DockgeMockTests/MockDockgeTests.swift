@@ -60,6 +60,24 @@ import DockgeClient
         await #expect(throws: DockgeError.self) { try await second.loginByToken(token) }
     }
 
+    @Test func saveRejectsWhatDockgeRejects() async throws {
+        let server = MockDockge(actionDuration: .milliseconds(20))
+        let connection = connection(to: server)
+        try await connection.connect()
+        _ = try await connection.login(username: "admin", password: "password")
+        let ref = StackRef.local("app")
+        await #expect(throws: DockgeError.server("Tabs are not allowed as indentation at line 2, column 1")) {
+            try await connection.saveStack(ref, composeYAML: "services:\n\tweb:\n", composeENV: "", isNew: true)
+        }
+        await #expect(throws: DockgeError.server("Invalid .env format")) {
+            try await connection.saveStack(ref, composeYAML: "services:\n  web:\n    image: x\n", composeENV: "JUSTTEXT", isNew: true)
+        }
+        await #expect(throws: DockgeError.server("Stack name can only contain [a-z][0-9] _ - only")) {
+            try await connection.saveStack(.local("Bad Name"), composeYAML: "services: {}\n", composeENV: "", isNew: true)
+        }
+        #expect(await server.stacks.isEmpty)
+    }
+
     @Test func stackLifecycle() async throws {
         let server = MockDockge(actionDuration: .milliseconds(20))
         let connection = connection(to: server)

@@ -222,6 +222,15 @@ Notes:
 18. `feat(app): streaming stack logs with service filter`
 
 ### M5 — App: edit & create
+
+> **As built:**
+> - **Validation (D20).** `StackFileValidator` (DeckhandKit) checks `compose.yaml` with **Yams** 6 (libyaml): syntax errors at their line with friendlier wording, tab indentation, duplicate keys, a missing or empty `services:`, and services without `image`/`build`. It also checks `.env` (`NAME=value`, `export`, comments, valid names, duplicates as warnings). Yams is a dependency of the Apple-only DeckhandKit target only, declared inside `#if !os(Linux)`, so the Linux build of DockgeClient/DockgeMock doesn't fetch it.
+> - **Editor.** A `UITextView` (TextKit 2) with a line-number gutter that marks lines with issues, auto-indent on Return (one more level after `:`), Tab = 2 spaces, and a keyboard accessory row (Tab, outdent, indent, `: - " # { } [ ] $`, hide keyboard). The text commands are pure functions in `EditorCommands` (unit-tested) applied as minimal replacements, so they work with undo. `compose.yaml` / `.env` are segmented tabs. Issues are checked live (debounced) and shown in a glass bar; tapping one jumps to its line. macOS falls back to a monospaced `TextEditor` until M6.
+> - **Save / Save & Deploy.** Save calls `saveStack`. Deploy first saves (so Dockge's validation errors appear in the editor, with "Show Line N" when the message names a line), then runs `deployStack` through `ActionCenter` (new `.deploy` action: background continuation, progress, notification) and closes the editor. Saving is blocked while there are errors. Unsaved changes: Cancel asks to discard, and swipe-to-dismiss is disabled while edited.
+> - **New stack.** + in the stack list toolbar and the empty state. The name is lowercased as you type, checked with `StackRef.isValidName` and against existing stacks, then the editor opens with a starter `nginx:alpine` template. After saving, the new stack is selected.
+> - **Edit entry points.** An Edit button in the stack detail toolbar and "Edit Configuration" in its Configuration section (the read-only viewers stay). Not available for stacks Dockge doesn't manage, or while an action runs.
+> - **Mock.** Like Dockge, it rejects tab-indented YAML, a single-line `.env` without `=`, and invalid names. A first deploy pulls, then creates and starts.
+
 19. `feat(app): compose/.env editor with accessory row and validation`
 20. `feat(app): create, save, deploy and delete stacks`
 

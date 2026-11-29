@@ -4,7 +4,7 @@ import DeckhandKit
 
 /// A compose action a user can run on a stack.
 enum StackAction: String, CaseIterable, Identifiable, Sendable {
-    case start, stop, restart, update, down, delete
+    case start, stop, restart, update, down, delete, deploy
 
     var id: Self { self }
 
@@ -16,6 +16,7 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         case .update: String(localized: "Update")
         case .down: String(localized: "Stop and Remove")
         case .delete: String(localized: "Delete Stack")
+        case .deploy: String(localized: "Deploy")
         }
     }
 
@@ -27,6 +28,7 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         case .update: String(localized: "Updating…")
         case .down: String(localized: "Removing Containers…")
         case .delete: String(localized: "Deleting…")
+        case .deploy: String(localized: "Deploying…")
         }
     }
 
@@ -39,6 +41,7 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         case .update: String(localized: "Updating \(stack)")
         case .down: String(localized: "Removing containers for \(stack)")
         case .delete: String(localized: "Deleting \(stack)")
+        case .deploy: String(localized: "Deploying \(stack)")
         }
     }
 
@@ -50,6 +53,7 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         case .update: String(localized: "Updated \(stack)")
         case .down: String(localized: "Removed containers for \(stack)")
         case .delete: String(localized: "Deleted \(stack)")
+        case .deploy: String(localized: "Deployed \(stack)")
         }
     }
 
@@ -61,6 +65,7 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         case .update: String(localized: "Couldn't update \(stack)")
         case .down: String(localized: "Couldn't remove containers for \(stack)")
         case .delete: String(localized: "Couldn't delete \(stack)")
+        case .deploy: String(localized: "Couldn't deploy \(stack)")
         }
     }
 
@@ -72,6 +77,7 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         case .update: "arrow.down.circle"
         case .down: "xmark.circle"
         case .delete: "trash"
+        case .deploy: "paperplane"
         }
     }
 
@@ -158,6 +164,33 @@ final class ActionCenter {
     /// Runs `action` on `ref`, streaming compose output into the activity log.
     @discardableResult
     func perform(_ action: StackAction, on ref: StackRef, in session: ServerSession) async -> Outcome {
+        await run(action, on: ref, in: session) { connection in
+            switch action {
+            case .start: try await connection.startStack(ref)
+            case .stop: try await connection.stopStack(ref)
+            case .restart: try await connection.restartStack(ref)
+            case .update: try await connection.updateStack(ref)
+            case .down: try await connection.downStack(ref)
+            case .delete: try await connection.deleteStack(ref)
+            case .deploy:
+                // Deploying needs the files; use deploy(_:composeYAML:composeENV:isNew:in:).
+                let detail = try await connection.stack(ref)
+                try? await connection.leaveLogs(ref) // getStack's side effect
+                try await connection.deployStack(ref, composeYAML: detail.composeYAML, composeENV: detail.composeENV, isNew: false)
+            }
+        }
+    }
+
+    /// Saves the files and runs `docker compose up -d` (Dockge's deploy), as a background-capable action.
+    @discardableResult
+    func deploy(_ ref: StackRef, composeYAML: String, composeENV: String, isNew: Bool, in session: ServerSession) async -> Outcome {
+        await run(.deploy, on: ref, in: session) { connection in
+            try await connection.deployStack(ref, composeYAML: composeYAML, composeENV: composeENV, isNew: isNew)
+        }
+    }
+
+    private func run(_ action: StackAction, on ref: StackRef, in session: ServerSession,
+                     _ operation: @escaping @Sendable (DockgeConnection) async throws -> Void) async -> Outcome {
         let key = Key(server: session.id, ref: ref)
         guard runningAction(for: ref, server: session.id) == nil else { return .failed(String(localized: "Another action is already running on this stack.")) }
 
@@ -186,16 +219,7 @@ final class ActionCenter {
 
         let outcome: Outcome
         do {
-            try await session.withConnection { connection in
-                switch action {
-                case .start: try await connection.startStack(ref)
-                case .stop: try await connection.stopStack(ref)
-                case .restart: try await connection.restartStack(ref)
-                case .update: try await connection.updateStack(ref)
-                case .down: try await connection.downStack(ref)
-                case .delete: try await connection.deleteStack(ref)
-                }
-            }
+            try await session.withConnection(operation)
             outcome = .succeeded
         } catch DockgeError.disconnected(_), DockgeError.heartbeatTimeout {
             outcome = .interrupted
