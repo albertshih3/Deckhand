@@ -19,10 +19,15 @@ var targets: [Target] = [
     .testTarget(name: "DockgeIntegrationTests", dependencies: ["DockgeClient"]),
 ]
 
+var dependencies: [Package.Dependency] = []
+
 #if !os(Linux)
+// Yams (libyaml) validates compose files before saving (D20). Only the Apple-only
+// DeckhandKit uses it, so the Linux build doesn't fetch it.
+dependencies.append(.package(url: "https://github.com/jpsim/Yams.git", from: "6.2.0"))
 products.append(.library(name: "DeckhandKit", targets: ["DeckhandKit"]))
 targets += [
-    .target(name: "DeckhandKit", dependencies: ["DockgeClient", "DockgeMock"]),
+    .target(name: "DeckhandKit", dependencies: ["DockgeClient", "DockgeMock", .product(name: "Yams", package: "Yams")]),
     .testTarget(name: "DeckhandKitTests", dependencies: ["DeckhandKit", "DockgeMock"]),
 ]
 #endif
@@ -35,5 +40,6 @@ let package = Package(
         .watchOS(.v26),
     ],
     products: products,
+    dependencies: dependencies,
     targets: targets
 )

@@ -267,6 +267,15 @@ public actor MockDockge {
 
     private func save(name: String, yaml: String, env: String, isAdd: Bool) -> String? {
         guard StackRef.isValidName(name) else { return "Stack name can only contain [a-z][0-9] _ - only" }
+        // Dockge parses the YAML (npm "yaml") and does a minimal .env check before saving.
+        for (index, line) in yaml.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
+        where line.prefix(while: { $0 == " " || $0 == "\t" }).contains("\t") {
+            return "Tabs are not allowed as indentation at line \(index + 1), column 1"
+        }
+        let envLines = env.split(separator: "\n", omittingEmptySubsequences: false)
+        if envLines.count == 1, let only = envLines.first, !only.isEmpty, !only.contains("=") {
+            return "Invalid .env format"
+        }
         if isAdd, stacks[name] != nil { return "Stack name already exists" }
         if !isAdd, stacks[name] == nil { return "Stack not found" }
         let status = stacks[name]?.status ?? .createdFile
