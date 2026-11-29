@@ -5,15 +5,13 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(StorageKeys.accent) private var accent: AccentChoice = .teal
-    @AppStorage(StorageKeys.theme) private var theme: ThemeChoice = .system
     @AppStorage(StorageKeys.completedOnboarding) private var hasCompletedOnboarding = false
     @AppStorage(StorageKeys.lastWhatsNew) private var lastWhatsNewVersion = ""
     @State private var showWhatsNew = false
 
     var body: some View {
         content
-            .tint(accent.color)
-            .preferredColorScheme(theme.colorScheme)
+            .appearance()
             .sheet(isPresented: $showWhatsNew) {
                 WhatsNewSheet(release: .current) {
                     lastWhatsNewVersion = WhatsNewRelease.current.version
@@ -46,4 +44,20 @@ struct RootView: View {
             }
         }
     }
+}
+
+/// The user's accent color and Light / Dark choice, for every window.
+private struct AppearanceModifier: ViewModifier {
+    @AppStorage(StorageKeys.accent) private var accent: AccentChoice = .teal
+    @AppStorage(StorageKeys.theme) private var theme: ThemeChoice = .system
+
+    func body(content: Content) -> some View {
+        content
+            .tint(accent.color)
+            .preferredColorScheme(theme.colorScheme)
+    }
+}
+
+extension View {
+    func appearance() -> some View { modifier(AppearanceModifier()) }
 }

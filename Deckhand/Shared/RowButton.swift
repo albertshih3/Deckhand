@@ -19,5 +19,10 @@ struct RowButton: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
         }
+        #if os(macOS)
+        // Mac list buttons are bordered and don't color destructive roles.
+        .buttonStyle(.plain)
+        .foregroundStyle(role == .destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.tint))
+        #endif
     }
 }

@@ -19,11 +19,8 @@ struct CodeEditor: View {
     var body: some View {
         #if os(iOS)
         CodeTextViewRepresentable(text: $text, issues: issues, jump: jump, accessibilityLabel: accessibilityLabel)
-        #else
-        TextEditor(text: $text)
-            .font(.body.monospaced())
-            .autocorrectionDisabled()
-            .accessibilityLabel(accessibilityLabel)
+        #elseif os(macOS)
+        MacCodeTextViewRepresentable(text: $text, issues: issues, jump: jump, accessibilityLabel: accessibilityLabel)
         #endif
     }
 }

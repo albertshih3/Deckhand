@@ -37,7 +37,7 @@ struct StacksTab: View {
     }
 }
 
-private struct NoServerView: View {
+struct NoServerView: View {
     @State private var showAddServer = false
     @Environment(AppModel.self) private var model
 

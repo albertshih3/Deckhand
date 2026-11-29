@@ -22,6 +22,7 @@ struct StackDetailView: View {
     @State private var editing: EditRequest?
     /// Bumped by every load; only the newest load's result is applied.
     @State private var loadGeneration = 0
+    @State private var commandRelay = StackCommandRelay()
 
     var body: some View {
         List {
@@ -145,6 +146,11 @@ struct StackDetailView: View {
             }
         }
         .refreshable { await load() }
+        .focusedSceneValue(\.focusedStack, FocusedStack(session: session, ref: ref, status: status,
+                                                       isBusy: runningAction != nil, canEdit: canEdit, relay: commandRelay))
+        .onChange(of: commandRelay.editRequests) {
+            if editing == nil, canEdit { editing = EditRequest(file: .compose) }
+        }
         .sheet(item: $editing) { request in
             if let detail {
                 NavigationStack {
@@ -337,8 +343,25 @@ private struct ActionTiles: View {
             .padding(.vertical, 12)
         }
         .foregroundStyle(enabled ? AnyShapeStyle(color) : AnyShapeStyle(.tertiary))
-        .buttonStyle(.glass(enabled ? .regular.tint(color.opacity(0.14)) : .regular))
+        .modifier(TileStyle(color: color, enabled: enabled))
         .disabled(!enabled)
+    }
+}
+
+/// Lightly tinted glass. The Mac draws a tinted glass button as a solid fill, so tiles there
+/// use plain glass with the colored symbol and title.
+private struct TileStyle: ViewModifier {
+    let color: Color
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .buttonStyle(.plain)
+            .glassEffect(enabled ? .regular.tint(color.opacity(0.14)).interactive() : .regular, in: .rect(cornerRadius: 14))
+        #else
+        content.buttonStyle(.glass(enabled ? .regular.tint(color.opacity(0.14)) : .regular))
+        #endif
     }
 }
 

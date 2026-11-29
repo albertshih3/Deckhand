@@ -9,21 +9,44 @@ struct ActivityView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if !actions.running.isEmpty {
-                    Section("In Progress") {
-                        ForEach(actions.running) { activity in
-                            NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
-                        }
-                    }
-                }
-                if !actions.finished.isEmpty {
-                    Section("Recent") {
-                        ForEach(actions.finished) { activity in
-                            NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
-                        }
-                    }
+                ActivitySections()
+            }
+            .modifier(ActivityListChrome())
+            .navigationDestination(for: ActionCenter.Activity.ID.self) { ActivityDetailView(activityID: $0) }
+            .onAppear(perform: openRequestedActivity)
+            .onChange(of: model.openActivityRequest) { openRequestedActivity() }
+        }
+    }
+}
+
+/// In Progress and Recent, as navigation links to each activity's ID.
+struct ActivitySections: View {
+    @Environment(ActionCenter.self) private var actions
+
+    var body: some View {
+        if !actions.running.isEmpty {
+            Section("In Progress") {
+                ForEach(actions.running) { activity in
+                    NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
                 }
             }
+        }
+        if !actions.finished.isEmpty {
+            Section("Recent") {
+                ForEach(actions.finished) { activity in
+                    NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
+                }
+            }
+        }
+    }
+}
+
+/// Title, empty state and the Clear button of the activity list.
+struct ActivityListChrome: ViewModifier {
+    @Environment(ActionCenter.self) private var actions
+
+    func body(content: Content) -> some View {
+        content
             .groupedListStyle()
             .overlay {
                 if actions.activities.isEmpty {
@@ -32,9 +55,6 @@ struct ActivityView: View {
                 }
             }
             .navigationTitle("Activity")
-            .navigationDestination(for: ActionCenter.Activity.ID.self) { ActivityDetailView(activityID: $0) }
-            .onAppear(perform: openRequestedActivity)
-            .onChange(of: model.openActivityRequest) { openRequestedActivity() }
             .toolbar {
                 if !actions.finished.isEmpty {
                     ToolbarItem(placement: .trailingAction) {
@@ -42,7 +62,6 @@ struct ActivityView: View {
                     }
                 }
             }
-        }
     }
 }
 
