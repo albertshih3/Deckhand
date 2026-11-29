@@ -369,6 +369,10 @@ Notes:
 > - Keychain items survive an app reinstall. Wiping "orphans" on first launch could delete synced credentials still in use by other devices, so it isn't done.
 > - `PollingTransport` (Linux only: CI and the future companion) has no redirect guard. corelibs' delegate API differs, and no secrets are used there today.
 
+## 17. Mac Keychain without a provisioning profile (2026-11-29)
+
+> **As built:** On macOS the data-protection keychain needs an application identifier from a provisioning profile. A free Personal Team Mac build (and `swift test`) doesn't have one, so every Keychain call failed with `errSecMissingEntitlement` (-34018). The app showed "DeckhandKit.KeychainError error 1" when saving a server or signing in. `KeychainSecretStore` now probes once and, when the data-protection keychain isn't available, uses the login keychain (no iCloud sync, no access group). `KeychainError` is a `LocalizedError` with the status and its message, and cleaning up stale header values on save is best effort. `KeychainFallbackTests` exercise the real Keychain from `swift test`, which has the same restriction.
+
 ## 12. Still open
 
 - Telemetry / crash reporting: none in v1; revisit before a public release.

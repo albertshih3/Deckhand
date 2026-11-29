@@ -59,7 +59,8 @@ public final class ServerStore {
 
         // Header values of removed endpoints, or of headers an endpoint no longer sends.
         let inUse = Set(config.endpoints.flatMap { endpoint in endpoint.headerNames.map { SecretKey.header(endpoint: endpoint.id, name: $0) } })
-        for key in staleKeys where !inUse.contains(key) { try secrets.delete(key) }
+        // Best effort: a Keychain hiccup here mustn't stop the server from saving.
+        for key in staleKeys where !inUse.contains(key) { try? secrets.delete(key) }
 
         for (endpointID, values) in headerValues {
             for (name, value) in values {

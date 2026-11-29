@@ -49,12 +49,13 @@ public final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     public var count: Int { lock.withLock { values.count } }
 }
 
-public struct KeychainError: Error, Hashable, CustomStringConvertible {
+public struct KeychainError: Error, Hashable, CustomStringConvertible, LocalizedError {
     public var status: OSStatus
     public var description: String {
         let message = SecCopyErrorMessageString(status, nil) as String? ?? "unknown"
         return "Keychain error \(status): \(message)"
     }
+    public var errorDescription: String? { description }
 }
 
 /// Generic-password items in the data-protection keychain.
@@ -62,6 +63,11 @@ public struct KeychainError: Error, Hashable, CustomStringConvertible {
 /// `synchronizable` controls whether new writes go to iCloud Keychain. Reads and deletes
 /// match either kind, so flipping the setting doesn't orphan items; call
 /// `resave(_:synchronizable:)` to move existing items across.
+///
+/// On macOS the data-protection keychain needs a provisioned app (an application identifier
+/// from a provisioning profile). Builds without one, such as a free Personal Team Mac build or
+/// `swift test`, get `errSecMissingEntitlement`; those fall back to the login keychain, which
+/// can't sync through iCloud.
 public struct KeychainSecretStore: SecretStore {
     public var service: String
     public var synchronizable: Bool
@@ -77,27 +83,56 @@ public struct KeychainSecretStore: SecretStore {
         self.synchronizableProvider = synchronizableProvider
     }
 
-    private func baseQuery(_ key: SecretKey) -> [String: Any] {
+    /// `dataProtection` false = the macOS login keychain (no sync, no access groups).
+    private func baseQuery(_ key: SecretKey, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key.account,
-            kSecUseDataProtectionKeychain as String: true,
         ]
-        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
+            query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+            if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        }
         return query
     }
 
+    /// Runs `body` against the data-protection keychain, or the login keychain when this build
+    /// isn't entitled to the former (macOS only).
+    private func withKeychain<T>(_ body: (_ dataProtection: Bool) -> (OSStatus, T)) -> (OSStatus, T) {
+        body(Self.dataProtectionAvailable)
+    }
+
+    /// Whether this process may use the data-protection keychain. Lookups there just report
+    /// "not found" when it isn't entitled, so ask once with a delete, which reports
+    /// `errSecMissingEntitlement`.
+    static let dataProtectionAvailable: Bool = {
+        #if os(macOS)
+        let probe: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "net.hackfoundry.Deckhand.entitlement-probe",
+            kSecAttrAccount as String: "probe",
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        return SecItemDelete(probe as CFDictionary) != errSecMissingEntitlement
+        #else
+        return true
+        #endif
+    }()
+
     public func string(for key: SecretKey) throws -> String? {
-        var query = baseQuery(key)
-        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let (status, data) = withKeychain { dataProtection -> (OSStatus, Data?) in
+            var query = baseQuery(key, dataProtection: dataProtection)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            return (status, result as? Data)
+        }
         switch status {
         case errSecSuccess:
-            guard let data = result as? Data else { return nil }
+            guard let data else { return nil }
             return String(decoding: data, as: UTF8.self)
         case errSecItemNotFound:
             return nil
@@ -107,19 +142,21 @@ public struct KeychainSecretStore: SecretStore {
     }
 
     public func set(_ value: String?, for key: SecretKey) throws {
-        var deleteQuery = baseQuery(key)
-        deleteQuery[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-        let deleted = SecItemDelete(deleteQuery as CFDictionary)
-        guard deleted == errSecSuccess || deleted == errSecItemNotFound else { throw KeychainError(status: deleted) }
-        guard let value else { return }
-
         let synchronizable = synchronizableProvider?() ?? synchronizable
-        var addQuery = baseQuery(key)
-        addQuery[kSecValueData as String] = Data(value.utf8)
-        addQuery[kSecAttrSynchronizable as String] = synchronizable
-        // Synced items must be usable on other devices; local-only items stay on this one.
-        addQuery[kSecAttrAccessible as String] = synchronizable ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        let (status, _) = withKeychain { dataProtection -> (OSStatus, Void) in
+            let deleted = SecItemDelete(baseQuery(key, dataProtection: dataProtection) as CFDictionary)
+            guard deleted == errSecSuccess || deleted == errSecItemNotFound else { return (deleted, ()) }
+            guard let value else { return (errSecSuccess, ()) }
+
+            var addQuery = baseQuery(key, dataProtection: dataProtection)
+            addQuery[kSecValueData as String] = Data(value.utf8)
+            if dataProtection {
+                addQuery[kSecAttrSynchronizable as String] = synchronizable
+                // Synced items must be usable on other devices; local-only items stay on this one.
+                addQuery[kSecAttrAccessible as String] = synchronizable ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            return (SecItemAdd(addQuery as CFDictionary, nil), ())
+        }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
