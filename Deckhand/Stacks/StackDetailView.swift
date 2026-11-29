@@ -15,6 +15,7 @@ struct StackDetailView: View {
     @State private var confirmDelete = false
     @State private var deleteConfirmation = ""
     @State private var showLogs = false
+    @State private var editing: EditRequest?
     /// Bumped by every load; only the newest load's result is applied.
     @State private var loadGeneration = 0
 
@@ -80,6 +81,8 @@ struct StackDetailView: View {
                             Label(".env", systemImage: "list.bullet.rectangle")
                         }
                     }
+                    Button("Edit Configuration", systemImage: "pencil") { editing = EditRequest(file: .compose) }
+                        .disabled(!canEdit)
                 }
             }
 
@@ -103,6 +106,10 @@ struct StackDetailView: View {
         .navigationTitle(ref.name)
         .toolbar {
             ToolbarItem(placement: .trailingAction) {
+                Button("Edit") { editing = EditRequest(file: .compose) }
+                    .disabled(!canEdit)
+            }
+            ToolbarItem(placement: .trailingAction) {
                 Menu {
                     StackActionMenu(status: status, isPinned: isPinned, disabled: runningAction != nil || !session.isConnected) { action in
                         if action == .down { confirmDown = true } else { run(action) }
@@ -115,6 +122,22 @@ struct StackDetailView: View {
             }
         }
         .refreshable { await load() }
+        .sheet(item: $editing) { request in
+            if let detail {
+                NavigationStack {
+                    StackEditorView(
+                        session: session, ref: ref, isNew: false,
+                        composeYAML: detail.composeYAML, composeENV: detail.composeENV,
+                        composeFileName: detail.summary.composeFileName, file: request.file,
+                        onCancel: { editing = nil },
+                        onSaved: {
+                            editing = nil
+                            Task { await load() }
+                        }
+                    )
+                }
+            }
+        }
         .navigationDestination(isPresented: $showLogs) { LogsView(session: session, ref: ref) }
         #if DEBUG
         .task {
@@ -122,6 +145,12 @@ struct StackDetailView: View {
             if ProcessInfo.processInfo.arguments.contains("-DeckhandOpenLogs") {
                 try? await Task.sleep(for: .seconds(1))
                 showLogs = true
+            }
+            // Screenshot hook: -DeckhandOpenEditor compose|env
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "-DeckhandOpenEditor"), index + 1 < arguments.count {
+                try? await Task.sleep(for: .seconds(1.5))
+                editing = EditRequest(file: arguments[index + 1] == "env" ? .env : .compose)
             }
         }
         #endif
@@ -167,6 +196,14 @@ struct StackDetailView: View {
         actions.running.first { $0.key == ActionCenter.Key(server: session.id, ref: ref) }
     }
     private var isPinned: Bool { favorites.isPinned(ref, server: session.id) }
+    private var canEdit: Bool {
+        detail != nil && session.isConnected && runningAction == nil && (summary?.isManagedByDockge ?? true)
+    }
+
+    private struct EditRequest: Identifiable {
+        let id = UUID()
+        let file: StackFile
+    }
     private var overview: ComposeOverview { ComposeOverview(yaml: detail?.composeYAML ?? "") }
 
     private func load() async {

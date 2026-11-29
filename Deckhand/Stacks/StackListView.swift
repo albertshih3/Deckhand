@@ -12,6 +12,7 @@ struct StackListView: View {
     @State private var showSignIn = false
     @State private var showAddServer = false
     @State private var pendingDown: StackRef?
+    @State private var showNewStack = false
 
     var body: some View {
         List(selection: $selection) {
@@ -43,6 +44,26 @@ struct StackListView: View {
         .animation(.default, value: session.stacks)
         .sheet(isPresented: $showSignIn) { SignInSheet(session: session) }
         .sheet(isPresented: $showAddServer) { AddServerFlow() }
+        .sheet(isPresented: $showNewStack) {
+            NewStackSheet(session: session) { ref in
+                selection = ref
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .trailingAction) {
+                Button("New Stack", systemImage: "plus") { showNewStack = true }
+                    .disabled(!session.isConnected)
+            }
+        }
+        #if DEBUG
+        .task {
+            // Screenshot hook: -DeckhandNewStack
+            if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("-DeckhandNewStack") }) {
+                try? await Task.sleep(for: .seconds(1.5))
+                showNewStack = true
+            }
+        }
+        #endif
         .confirmationDialog(
             "Stop and remove the containers for \(pendingDown?.name ?? "")?",
             isPresented: Binding(get: { pendingDown != nil }, set: { if !$0 { pendingDown = nil } }),
@@ -164,8 +185,14 @@ struct StackListView: View {
             case .needsLogin:
                 EmptyView()
             case .connected:
-                ContentUnavailableView("No Stacks", systemImage: "shippingbox",
-                                       description: Text("Stacks you create in Dockge appear here."))
+                ContentUnavailableView {
+                    Label("No Stacks", systemImage: "shippingbox")
+                } description: {
+                    Text("Create a stack from a compose file to get started.")
+                } actions: {
+                    Button("New Stack") { showNewStack = true }
+                        .buttonStyle(.glassProminent)
+                }
             default:
                 EmptyView()
             }
