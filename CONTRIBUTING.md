@@ -51,6 +51,8 @@ Promotion PRs are exempt — title them `Release: develop → main`.
 | `source-branch` | every PR | staging, main |
 | `pr-title` | PRs into develop | advisory |
 
+> **Xcode 27 note:** GitHub's standard macOS runners don't ship Xcode 27 yet, which this project requires. Until they do, `ios`, `macos`, `watchos` and `ui-tests` skip with a warning (and report success); they start enforcing automatically once the runner image has Xcode 27. `kit-tests` runs for real today.
+
 CI also runs on pushes to `develop` (advisory) and can be triggered manually (Actions → CI → Run workflow).
 
 ## Releases

@@ -25,6 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/ci/select-xcode.sh
+        env:
+          REQUIRED_XCODE_MAJOR: "26" # DeckhandKit targets v26 platforms; builds on the hosted Xcode
       - name: swift test
         working-directory: DeckhandKit
         run: swift test
@@ -35,10 +37,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/ci/select-xcode.sh
+      - id: xcode
+        run: scripts/ci/select-xcode.sh
       - id: sim
+        if: steps.xcode.outputs.available == 'true'
         run: scripts/ci/ios-sim-destination.sh >> "$GITHUB_OUTPUT"
       - name: Build and unit test
+        if: steps.xcode.outputs.available == 'true'
         run: |
           xcodebuild test -project "$PROJECT" -scheme Deckhand \
             -destination "id=${{ steps.sim.outputs.id }}" \
@@ -50,8 +55,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/ci/select-xcode.sh
+      - id: xcode
+        run: scripts/ci/select-xcode.sh
       - name: Build (macOS)
+        if: steps.xcode.outputs.available == 'true'
         run: |
           xcodebuild build -project "$PROJECT" -scheme Deckhand \
             -destination "generic/platform=macOS" $XCB_FLAGS
@@ -62,8 +69,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/ci/select-xcode.sh
+      - id: xcode
+        run: scripts/ci/select-xcode.sh
       - name: Build (watchOS)
+        if: steps.xcode.outputs.available == 'true'
         run: |
           xcodebuild build -project "$PROJECT" -scheme "Deckhand Watch App" \
             -destination "generic/platform=watchOS Simulator" $XCB_FLAGS
@@ -76,10 +85,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/ci/select-xcode.sh
+      - id: xcode
+        run: scripts/ci/select-xcode.sh
       - id: sim
+        if: steps.xcode.outputs.available == 'true'
         run: scripts/ci/ios-sim-destination.sh >> "$GITHUB_OUTPUT"
       - name: UI tests
+        if: steps.xcode.outputs.available == 'true'
         run: |
           xcodebuild test -project "$PROJECT" -scheme Deckhand \
             -destination "id=${{ steps.sim.outputs.id }}" \
