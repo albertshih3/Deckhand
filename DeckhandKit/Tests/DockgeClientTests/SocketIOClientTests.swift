@@ -138,7 +138,7 @@ import Testing
     }
 
     @Test func pingsKeepConnectionAlive() async throws {
-        let transport = FakeTransport(open: #"0{"sid":"s","upgrades":[],"pingInterval":60,"pingTimeout":60}"#)
+        let transport = FakeTransport(open: #"0{"sid":"s","upgrades":[],"pingInterval":250,"pingTimeout":250}"#)
         let client = SocketIOClient(url: base, transport: transport)
         try await client.connect()
         for _ in 0..<6 {

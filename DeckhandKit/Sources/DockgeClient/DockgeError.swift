@@ -21,6 +21,10 @@ public enum DockgeError: Error, Sendable, Hashable {
     case timeout
     /// Login was rejected (bad credentials, invalid/expired token, wrong 2FA code, rate limit).
     case authenticationFailed(String)
+    /// The call needs a logged-in connection.
+    case notAuthenticated
+    /// The connected Dockge version doesn't have this feature.
+    case unsupported(String)
     /// Dockge replied `{ ok: false, msg }`.
     case server(String)
     /// Dockge replied with a shape this client doesn't understand.
@@ -42,6 +46,8 @@ extension DockgeError: LocalizedError {
         case .heartbeatTimeout: "Lost contact with Dockge (no heartbeat)."
         case .timeout: "Dockge didn't respond in time."
         case .authenticationFailed(let message): "Login failed: \(message)"
+        case .notAuthenticated: "Log in to Dockge first."
+        case .unsupported(let detail): "Not supported by this Dockge version: \(detail)"
         case .server(let message): message
         case .unexpectedResponse(let detail): "Unexpected response from Dockge: \(detail)"
         }

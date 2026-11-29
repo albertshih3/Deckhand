@@ -5,22 +5,36 @@ import Testing
 @Suite struct DockgeConnectionTests {
     let endpoint = DockgeEndpoint(url: URL(string: "http://10.0.0.2:5001")!)
 
-    func connected(_ handler: @escaping @Sendable (String, [JSONValue]) -> [JSONValue]?) async throws -> (DockgeConnection, FakeTransport) {
-        let transport = FakeTransport(responder: FakeTransport.ackResponder(handler))
+    /// A connected client. `loggedIn` performs a login first (answered by the fake), and
+    /// `version` is pushed as the post-login `info` event.
+    func connected(
+        loggedIn: Bool = true,
+        version: String? = Dockge.supportedVersion,
+        _ handler: @escaping @Sendable (String, [JSONValue]) -> [JSONValue]?
+    ) async throws -> (DockgeConnection, FakeTransport) {
+        let transport = FakeTransport(responder: FakeTransport.ackResponder { event, args in
+            if event == "login" && args.first?["username"] == "__fixture__" { return [["ok": true, "token": "fixture"]] }
+            return handler(event, args)
+        })
         let connection = DockgeConnection(endpoint: endpoint, transport: transport)
         try await connection.connect()
+        if loggedIn {
+            _ = try await connection.login(username: "__fixture__", password: "x")
+            if let version { await transport.emit("info", [["version": .string(version)]]) }
+            if version != nil { #expect(await eventually { await connection.serverInfo?.version == version }) }
+        }
         return (connection, transport)
     }
 
     // MARK: Auth
 
     @Test func loginReturnsToken() async throws {
-        let (connection, _) = try await connected { event, _ in event == "login" ? [["ok": true, "token": "jwt"]] : nil }
+        let (connection, _) = try await connected(loggedIn: false) { event, _ in event == "login" ? [["ok": true, "token": "jwt"]] : nil }
         #expect(try await connection.login(username: "admin", password: "pw") == .loggedIn(token: "jwt"))
     }
 
     @Test func loginReportsTwoFactorRequired() async throws {
-        let (connection, _) = try await connected { event, args in
+        let (connection, _) = try await connected(loggedIn: false) { event, args in
             guard event == "login" else { return nil }
             return args.first?["token"] == nil ? [["tokenRequired": true]] : [["ok": true, "token": "jwt2"]]
         }
@@ -29,32 +43,32 @@ import Testing
     }
 
     @Test func loginFailureThrows() async throws {
-        let (connection, _) = try await connected { _, _ in [["ok": false, "msg": "authIncorrectCreds"]] }
+        let (connection, _) = try await connected(loggedIn: false) { _, _ in [["ok": false, "msg": "authIncorrectCreds"]] }
         await #expect(throws: DockgeError.authenticationFailed("authIncorrectCreds")) {
             try await connection.login(username: "admin", password: "bad")
         }
     }
 
     @Test func loginByTokenFailureThrows() async throws {
-        let (connection, _) = try await connected { _, _ in [["ok": false, "msg": "authInvalidToken"]] }
+        let (connection, _) = try await connected(loggedIn: false) { _, _ in [["ok": false, "msg": "authInvalidToken"]] }
         await #expect(throws: DockgeError.authenticationFailed("authInvalidToken")) { try await connection.loginByToken("old") }
     }
 
     // MARK: Agent wrapping
 
     @Test func stackActionsGoThroughAgentProxy() async throws {
-        let (connection, transport) = try await connected { event, _ in event == "agent" ? [["ok": true, "msg": "Updated"]] : nil }
+        let (connection, transport) = try await connected(version: "1.6.0") { event, _ in event == "agent" ? [["ok": true, "msg": "Updated"]] : nil }
         try await connection.updateStack(StackRef(agent: "nas:5001", name: "immich"))
-        #expect(await transport.sent.last == #"420["agent","nas:5001","updateStack","immich"]"#)
+        #expect(await transport.sent.last == #"421["agent","nas:5001","updateStack","immich"]"#)
 
         try await connection.restartService(.local("immich"), service: "server")
-        #expect(await transport.sent.last == #"421["agent","","restartService","immich","server"]"#)
+        #expect(await transport.sent.last == #"422["agent","","restartService","immich","server"]"#)
     }
 
     @Test func deployPassesComposeAndEnv() async throws {
         let (connection, transport) = try await connected { _, _ in [["ok": true]] }
         try await connection.deployStack(.local("web"), composeYAML: "services: {}", composeENV: "A=1", isNew: true)
-        #expect(await transport.sent.last == #"420["agent","","deployStack","web","services: {}","A=1",true]"#)
+        #expect(await transport.sent.last == #"421["agent","","deployStack","web","services: {}","A=1",true]"#)
     }
 
     @Test func serverErrorsThrowWithMessage() async throws {
@@ -84,8 +98,17 @@ import Testing
         #expect(detail.composeENV == "PORT=80")
     }
 
-    @Test func decodesServiceStatus() async throws {
+    @Test func decodesServiceStatusPerService() async throws {
+        // Dockge 1.5.0: one status string per service.
         let (connection, _) = try await connected { _, _ in
+            [["ok": true, "serviceStatusList": ["web": "running", "db": "healthy"]]]
+        }
+        let status = try await connection.serviceStatus(.local("web"))
+        #expect(status == ["web": [ServiceContainerStatus(status: "running")], "db": [ServiceContainerStatus(status: "healthy")]])
+    }
+
+    @Test func decodesServiceStatus() async throws {
+        let (connection, _) = try await connected(version: "1.6.0") { _, _ in
             [["ok": true, "serviceStatusList": ["web": [["status": "healthy", "name": "web-web-1"]]]]]
         }
         let status = try await connection.serviceStatus(.local("web"))
@@ -93,7 +116,7 @@ import Testing
     }
 
     @Test func decodesDockerStats() async throws {
-        let (connection, _) = try await connected { _, _ in
+        let (connection, _) = try await connected(version: "1.6.0") { _, _ in
             [["ok": true, "dockerStats": ["web-web-1": [
                 "Name": "web-web-1", "ID": "abc", "CPUPerc": "12.50%", "MemUsage": "10MiB / 1GiB",
                 "MemPerc": "0.98%", "NetIO": "1kB / 2kB", "BlockIO": "0B / 0B", "PIDs": "3",
@@ -114,13 +137,42 @@ import Testing
             }
         }
         #expect(try await connection.joinLogs(.local("web")) == "hello\r\n")
-        #expect(await transport.sent.last == #"421["agent","","terminalJoin","combined--web"]"#)
+        #expect(await transport.sent.last == #"422["agent","","terminalJoin","combined--web"]"#)
+    }
+
+    @Test func agentCallsNeedLoginAndFailFast() async throws {
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in nil }
+        await #expect(throws: DockgeError.notAuthenticated) { try await connection.requestStackList() }
+        #expect(await transport.sent == ["40"])
+    }
+
+    @Test func autoLoginCountsAsAuthenticated() async throws {
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in [["ok": true]] }
+        await transport.emit("autoLogin", [])
+        #expect(await eventually { await connection.isAuthenticated })
+        try await connection.requestStackList()
+    }
+
+    @Test func newerFeaturesAreGatedOn150() async throws {
+        let (connection, transport) = try await connected { _, _ in [["ok": true]] }
+        #expect(await connection.capabilities == Dockge.Capabilities(version: "1.5.0"))
+        let sent = await transport.sent.count
+        await #expect(throws: DockgeError.self) { try await connection.restartService(.local("web"), service: "web") }
+        await #expect(throws: DockgeError.self) { _ = try await connection.dockerStats() }
+        #expect(await transport.sent.count == sent)
+    }
+
+    @Test func preLoginInfoDoesNotEraseVersion() async throws {
+        let (connection, transport) = try await connected { _, _ in nil }
+        await transport.emit("info", [["primaryHostname": nil]])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await connection.serverInfo?.version == Dockge.supportedVersion)
     }
 
     // MARK: Events
 
     @Test func parsesStackListEvent() async throws {
-        let (connection, transport) = try await connected { _, _ in nil }
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in nil }
         await transport.emit("agent", ["stackList", [
             "ok": true, "endpoint": "",
             "stackList": [
@@ -137,7 +189,7 @@ import Testing
     }
 
     @Test func parsesTerminalEvents() async throws {
-        let (connection, transport) = try await connected { _, _ in nil }
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in nil }
         await transport.emit("agent", ["terminalWrite", "compose--web", "Pulling\r\n"])
         await transport.emit("agent", ["terminalExit", "compose--web", 0])
         let write = await firstEvent(in: connection.events) { if case .terminalWrite = $0 { true } else { false } }
@@ -147,7 +199,7 @@ import Testing
     }
 
     @Test func parsesInfoSetupAndAgents() async throws {
-        let (connection, transport) = try await connected { _, _ in nil }
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in nil }
         await transport.emit("info", [["version": "1.5.0", "latestVersion": "1.5.0", "isContainer": true, "primaryHostname": nil]])
         await transport.emit("setup", [])
         await transport.emit("agentList", [["ok": true, "agentList": [
@@ -170,14 +222,14 @@ import Testing
     }
 
     @Test func unknownEventsArePassedThrough() async throws {
-        let (connection, transport) = try await connected { _, _ in nil }
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in nil }
         await transport.emit("somethingNew", [1])
         let event = await firstEvent(in: connection.events) { _ in true }
         #expect(event == .other(name: "somethingNew", args: [1]))
     }
 
     @Test func eventsFinishWhenConnectionDrops() async throws {
-        let (connection, transport) = try await connected { _, _ in nil }
+        let (connection, transport) = try await connected(loggedIn: false) { _, _ in nil }
         await transport.drop()
         var iterator = connection.events.makeAsyncIterator()
         #expect(await iterator.next() == nil)

@@ -15,6 +15,11 @@ func loggedInConnection(_ env: IntegrationEnvironment) async throws -> (DockgeCo
     guard case .loggedIn(let token) = try await connection.login(username: username, password: password) else {
         throw DockgeError.authenticationFailed("integration account must not use 2FA")
     }
+    // The post-login info event carries the version, which decides capabilities.
+    let deadline = ContinuousClock.now + .seconds(10)
+    while await connection.serverInfo?.version == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(50))
+    }
     return (connection, token)
 }
 
@@ -62,14 +67,19 @@ struct LiveReadOnlyTests {
     @Test func callsNeedLogin() async throws {
         let connection = env.makeConnection()
         try await connection.connect()
-        await #expect(throws: DockgeError.self) { try await connection.requestStackList() }
+        await #expect(throws: DockgeError.notAuthenticated) { try await connection.requestStackList() }
         await connection.disconnect()
     }
 
-    @Test func dockerStatsDecode() async throws {
+    @Test func versionAndCapabilities() async throws {
         let (connection, _) = try await loggedInConnection(env)
-        _ = try await connection.dockerStats()
-        await connection.disconnect()
+        defer { Task { await connection.disconnect() } }
+        let capabilities = await connection.capabilities
+        if capabilities.dockerStats {
+            _ = try await connection.dockerStats()
+        } else {
+            await #expect(throws: DockgeError.self) { _ = try await connection.dockerStats() }
+        }
     }
 }
 
@@ -114,7 +124,9 @@ struct LiveStackLifecycleTests {
             _ = logs // may be empty this early; the call itself must succeed
             try await connection.leaveLogs(ref)
 
-            try await connection.restartService(ref, service: "web")
+            if await connection.capabilities.serviceActions {
+                try await connection.restartService(ref, service: "web")
+            }
             try await connection.stopStack(ref)
             try await connection.startStack(ref)
             try await connection.restartStack(ref)

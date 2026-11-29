@@ -60,6 +60,7 @@ These are the facts the client design depends on:
 - **Stack status codes:** `UNKNOWN 0`, `CREATED_FILE 1`, `CREATED_STACK 2`, `RUNNING 3`, `EXITED 4`.
 - **`getStack` subscribes to logs.** Dockge joins the caller to the stack's combined log terminal as a side effect of `getStack`; `DockgeConnection.joinLogs`/`leaveLogs` wrap this.
 - **`terminalJoin` only returns the buffer**; it doesn't subscribe. After a reconnect mid-action you get the output so far, then the result via `stackList` / the ack (only the original socket gets the ack).
+- **Dockge 1.5.0 vs. main (checked against the `1.5.0` tag).** Per-service start/stop/restart and `dockerStats` exist only on Dockge's main branch (unreleased). 1.5.0's `serviceStatusList` is `{service: status}`; main's is `{service: [{status, name}]}`. `DockgeConnection.capabilities` (from the post-login `info` version) gates these, and the v1 UI hides per-service controls and CPU/memory until the server supports them. Agent calls from a socket that isn't logged in get **no ack** on 1.5.0, so the client fails them locally with `.notAuthenticated`.
 - **Logs are per stack, not per container.** Dockge only exposes a combined stack log stream. Per-container filtering is done client-side by the compose service prefix.
 
 ## 4. Architecture

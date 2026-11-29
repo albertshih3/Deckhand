@@ -93,12 +93,21 @@ public struct StackDetail: Sendable, Hashable, Decodable {
 public struct ServiceContainerStatus: Sendable, Hashable, Codable {
     /// Health when the container has a health check (`healthy`, `unhealthy`, `starting`), else its state (`running`, `exited`, …).
     public var status: String
-    /// Container name.
-    public var name: String
+    /// Container name. `nil` on Dockge 1.5.0, which reports one status per service.
+    public var name: String?
 
-    public init(status: String, name: String) {
+    public init(status: String, name: String? = nil) {
         self.status = status
         self.name = name
+    }
+
+    /// Decodes `serviceStatusList`: `{service: "running"}` (1.5.0) or `{service: [{status, name}]}` (newer).
+    static func decodeList(_ value: JSONValue) throws -> [String: [ServiceContainerStatus]] {
+        guard let object = value.objectValue else { throw DockgeError.unexpectedResponse("serviceStatusList: not an object") }
+        return try object.mapValues { entry in
+            if let status = entry.stringValue { return [ServiceContainerStatus(status: status)] }
+            return try entry.decode([ServiceContainerStatus].self)
+        }
     }
 }
 

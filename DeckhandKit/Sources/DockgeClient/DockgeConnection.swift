@@ -44,6 +44,14 @@ public actor DockgeConnection {
     private let eventSink: AsyncStream<DockgeEvent>.Continuation
     private var pumpTask: Task<Void, Never>?
 
+    /// Whether this connection has logged in. Dockge silently drops agent calls from
+    /// sockets that haven't, so those calls fail fast locally instead of timing out.
+    public private(set) var isAuthenticated = false
+    /// The latest `info` Dockge sent. `version` is only filled in after login.
+    public private(set) var serverInfo: ServerInfo?
+    /// What the connected Dockge supports, from `serverInfo.version`.
+    public var capabilities: Dockge.Capabilities { Dockge.Capabilities(version: serverInfo?.version) }
+
     public init(endpoint: DockgeEndpoint, transport: any DockgeTransport = makeDefaultTransport()) {
         self.endpoint = endpoint
         self.socket = SocketIOClient(url: endpoint.url, headers: endpoint.headers, transport: transport)
@@ -55,8 +63,12 @@ public actor DockgeConnection {
     public func connect(timeout: Duration = .seconds(15)) async throws {
         let socketEvents = socket.events
         let sink = eventSink
-        pumpTask = Task {
-            for await event in socketEvents { sink.yield(DockgeEvent(event)) }
+        pumpTask = Task { [weak self] in
+            for await raw in socketEvents {
+                let event = DockgeEvent(raw)
+                await self?.observe(event)
+                sink.yield(event)
+            }
             sink.finish()
         }
         do {
@@ -93,7 +105,10 @@ public actor DockgeConnection {
         if let twoFactorCode { data["token"] = .string(twoFactorCode) }
         let reply = try await request("login", [.object(data)])
         if reply["tokenRequired"]?.boolValue == true { return .twoFactorRequired }
-        if reply["ok"]?.boolValue == true, let token = reply["token"]?.stringValue { return .loggedIn(token: token) }
+        if reply["ok"]?.boolValue == true, let token = reply["token"]?.stringValue {
+            isAuthenticated = true
+            return .loggedIn(token: token)
+        }
         throw DockgeError.authenticationFailed(reply["msg"]?.stringValue ?? "Login failed")
     }
 
@@ -103,6 +118,7 @@ public actor DockgeConnection {
         guard reply["ok"]?.boolValue == true else {
             throw DockgeError.authenticationFailed(reply["msg"]?.stringValue ?? "Invalid token")
         }
+        isAuthenticated = true
     }
 
     // MARK: Stacks
@@ -145,11 +161,14 @@ public actor DockgeConnection {
     public func deleteStack(_ ref: StackRef) async throws { try await stackAction("deleteStack", ref) }
 
     // MARK: Services & stats
+    //
+    // Per-service actions and dockerStats need a Dockge newer than 1.5.0; check `capabilities`.
+    // On 1.5.0 they throw `.unsupported` without contacting the server.
 
     /// Containers per service name.
     public func serviceStatus(_ ref: StackRef) async throws -> [String: [ServiceContainerStatus]] {
         let reply = try await agentRequest(ref.agent, "serviceStatusList", [.string(ref.name)])
-        return try (reply["serviceStatusList"] ?? .object([:])).decode([String: [ServiceContainerStatus]].self)
+        return try ServiceContainerStatus.decodeList(reply["serviceStatusList"] ?? .object([:]))
     }
 
     public func startService(_ ref: StackRef, service: String) async throws { try await serviceAction("startService", ref, service) }
@@ -158,6 +177,7 @@ public actor DockgeConnection {
 
     /// `docker stats` for every container on the agent, keyed by container name.
     public func dockerStats(agent: String = "") async throws -> [String: ContainerStats] {
+        try require(capabilities.dockerStats, "dockerStats")
         let reply = try await agentRequest(agent, "dockerStats", [], timeout: .seconds(60))
         return try (reply["dockerStats"] ?? .object([:])).decode([String: ContainerStats].self)
     }
@@ -191,7 +211,24 @@ public actor DockgeConnection {
     }
 
     private func serviceAction(_ event: String, _ ref: StackRef, _ service: String) async throws {
+        try require(capabilities.serviceActions, event)
         _ = try await agentRequest(ref.agent, event, [.string(ref.name), .string(service)], timeout: nil)
+    }
+
+    private func observe(_ event: DockgeEvent) {
+        switch event {
+        case .info(let info):
+            // Pre-login info omits the version; don't let it erase a known one.
+            if info.version != nil || serverInfo == nil { serverInfo = info }
+        case .autoLogin:
+            isAuthenticated = true
+        default:
+            break
+        }
+    }
+
+    private func require(_ supported: Bool, _ feature: String) throws {
+        guard supported else { throw DockgeError.unsupported("\(feature) needs a newer Dockge than \(serverInfo?.version ?? "this server")") }
     }
 
     private func request(_ event: String, _ args: [JSONValue], timeout: Duration? = defaultTimeout) async throws -> JSONValue {
@@ -202,6 +239,7 @@ public actor DockgeConnection {
 
     /// Every stack/terminal call goes through Dockge's agent proxy: `("agent", endpoint, event, ...args)`.
     private func agentRequest(_ agent: String, _ event: String, _ args: [JSONValue] = [], timeout: Duration? = defaultTimeout) async throws -> JSONValue {
+        guard isAuthenticated else { throw DockgeError.notAuthenticated }
         let reply = try await request("agent", [.string(agent), .string(event)] + args, timeout: timeout)
         try Self.requireOK(reply)
         return reply

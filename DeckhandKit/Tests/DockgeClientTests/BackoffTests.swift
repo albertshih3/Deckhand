@@ -23,4 +23,17 @@ import Testing
     @Test func supportedVersionIsPinned() {
         #expect(Dockge.supportedVersion == "1.5.0")
     }
+
+    @Test func comparesVersions() {
+        #expect(Dockge.compare("1.10.0", "1.9.2") == .orderedDescending)
+        #expect(Dockge.compare("1.5", "1.5.0") == .orderedSame)
+        #expect(Dockge.compare("1.5.0-beta.1", "1.5.0") == .orderedSame)
+        #expect(Dockge.compare("1.4.2", "1.5.0") == .orderedAscending)
+    }
+
+    @Test func capabilitiesFollowVersion() {
+        #expect(Dockge.Capabilities(version: "1.5.0").serviceActions == false)
+        #expect(Dockge.Capabilities(version: "1.6.0").serviceActions == true)
+        #expect(Dockge.Capabilities(version: nil).dockerStats == false)
+    }
 }
