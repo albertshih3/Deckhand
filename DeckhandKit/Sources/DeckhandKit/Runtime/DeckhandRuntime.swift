@@ -51,6 +51,14 @@ public enum DeckhandRuntime {
         return server
     }
 
+    /// A connection to `endpoint`; in mock mode it reaches a demo server instead, so flows
+    /// like Add Server can be exercised without a network (UI tests).
+    public static func makeConnection(to endpoint: DockgeEndpoint) -> DockgeConnection {
+        isMockMode
+            ? DockgeConnection(endpoint: endpoint, transport: makeDemoServer().makeTransport())
+            : DockgeConnection(endpoint: endpoint)
+    }
+
     /// The demo server shown in mock mode.
     public static let mockServer = ServerConfig(
         id: UUID(uuidString: "00000000-0000-4000-8000-00000000D0C6")!,

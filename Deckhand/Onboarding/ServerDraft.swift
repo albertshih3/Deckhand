@@ -149,7 +149,7 @@ final class ConnectionTest {
     }
 
     nonisolated static func check(_ url: URL, headers: [String: String]) async -> State {
-        let connection = DockgeConnection(endpoint: DockgeEndpoint(url: url, headers: headers))
+        let connection = DeckhandRuntime.makeConnection(to: DockgeEndpoint(url: url, headers: headers))
         do {
             try await connection.connect(timeout: .seconds(8))
             await connection.disconnect()
