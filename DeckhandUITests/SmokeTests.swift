@@ -60,7 +60,9 @@ final class SmokeTests: XCTestCase {
 
         // The search field sits above the list until you pull down.
         let search = app.searchFields.firstMatch
-        if !search.waitForExistence(timeout: 2) { stackRow("immich", in: app).swipeDown() }
+        // Pull the list (not a row: the overview tiles can take the gesture) until it shows.
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<3 where !search.waitForExistence(timeout: 2) { list.swipeDown() }
         XCTAssertTrue(search.waitForExistence(timeout: 5), "No search field")
         search.tap()
         search.typeText("jelly")
