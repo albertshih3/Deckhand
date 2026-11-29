@@ -27,8 +27,15 @@ struct MainTabView: View {
                 }
             }
             .task {
-                // Screenshot hook: -DeckhandAutoAction update:immich (works from any tab)
+                // Screenshot hook: -DeckhandAutoAction update:immich (works from any tab),
+                // or -DeckhandAutoAction updateAll once the update check has run.
                 let arguments = ProcessInfo.processInfo.arguments
+                if let index = arguments.firstIndex(of: "-DeckhandAutoAction"), index + 1 < arguments.count,
+                   arguments[index + 1] == "updateAll" {
+                    try? await Task.sleep(for: .seconds(4))
+                    if let session = model.activeSession { await model.updateAll(in: session) }
+                    return
+                }
                 guard let index = arguments.firstIndex(of: "-DeckhandAutoAction"), index + 1 < arguments.count,
                       case let parts = arguments[index + 1].split(separator: ":"), parts.count == 2,
                       let action = StackAction(rawValue: String(parts[0])) else { return }

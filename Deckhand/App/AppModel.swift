@@ -13,6 +13,8 @@ final class AppModel {
     let mode: Mode
     let actions: ActionCenter
     let favorites = FavoritesStore()
+    /// Image update checks (registries + GitHub releases; the demo registry in mock mode).
+    let updates: UpdateChecker
 
     /// Set when a notification is tapped; the Activity tab opens it.
     var openActivityRequest: ActionCenter.Activity.ID?
@@ -45,6 +47,7 @@ final class AppModel {
 
     init(mode: Mode) {
         self.mode = mode
+        updates = mode == .live ? DeckhandRuntime.makeUpdateChecker() : DeckhandRuntime.makeDemoUpdateChecker()
         switch mode {
         case .live: actions = ActionCenter(store: ActivityStore())
         case .mock: actions = ActionCenter(store: ActivityStore(fileName: "activity-demo.json"))
@@ -184,6 +187,10 @@ final class AppModel {
         isInBackground = false
         for session in allSessions { session.start() }
         reconcileInterruptedActions()
+        // Connected sessions; others check when they connect (StackListView).
+        for session in allSessions where session.isConnected {
+            Task { await updates.checkIfDue(session) }
+        }
     }
 
     /// Checks how actions that were interrupted (or running when Deckhand quit) ended.
@@ -228,8 +235,20 @@ final class AppModel {
         )
     }
 
+    /// Updates every stack with an image update, one at a time, through the action center
+    /// (background continuation, progress and notifications as for a single update).
+    func updateAll(in session: ServerSession) async {
+        for ref in updates.stacksWithUpdates(server: session.id) {
+            guard session.isConnected, actions.runningAction(for: ref, server: session.id) == nil else { continue }
+            await actions.perform(.update, on: ref, in: session)
+        }
+    }
+
     private func actionFinished(_ activity: ActionCenter.Activity) {
         keeper.finish(activity: activity.id, success: activity.outcome == .succeeded)
+        if activity.outcome == .succeeded, activity.action == .update || activity.action == .deploy {
+            Task { await updates.markUpdated(activity.key.ref, server: activity.key.server) }
+        }
         guard isInBackground else { return }
 
         let stack = activity.key.ref.name

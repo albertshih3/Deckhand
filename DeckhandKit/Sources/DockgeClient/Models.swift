@@ -91,6 +91,13 @@ public struct StackDetail: Sendable, Hashable, Decodable {
 
     enum CodingKeys: String, CodingKey { case composeYAML, composeENV, primaryHostname }
 
+    public init(summary: StackSummary, composeYAML: String, composeENV: String = "", primaryHostname: String? = nil) {
+        self.summary = summary
+        self.composeYAML = composeYAML
+        self.composeENV = composeENV
+        self.primaryHostname = primaryHostname
+    }
+
     public init(from decoder: any Decoder) throws {
         summary = try StackSummary(from: decoder)
         let c = try decoder.container(keyedBy: CodingKeys.self)
