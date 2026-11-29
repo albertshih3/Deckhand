@@ -179,6 +179,9 @@ Notes:
 7. `test(client): integration suite against real Dockge`: CI + opt-in local.
 
 ### M2 — `DeckhandKit`
+
+> **As built:** a Foundation-only `DockgeMock` module (an in-memory Dockge that speaks the real protocol and mimics 1.5.0's quirks) serves the session tests, previews, UI tests and the app's `-DeckhandMock` mode. Entitlements (iCloud/CloudKit, Keychain sharing, Access Wi-Fi Information) and Info.plist privacy strings are added in M3, when the app first uses this layer. `ServerStore` retains its `ModelContainer`, because a `ModelContext` alone doesn't keep it alive.
+
 8. `feat(kit): server/endpoint models with CloudKit sync and Keychain secrets`
 9. `feat(kit): endpoint resolver with Wi-Fi rules, probe and override`
 10. `feat(kit): ServerSession with reconnect and snapshot cache`

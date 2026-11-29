@@ -1,0 +1,199 @@
+import Foundation
+import Testing
+import DockgeMock
+@testable import DeckhandKit
+
+@MainActor
+@Suite struct ServerSessionTests {
+    let config = ServerConfig(name: "Home", endpoints: [
+        EndpointConfig(kind: .local, url: URL(string: "http://192.168.1.10:5001")!, wifiNames: ["HomeNet"]),
+        EndpointConfig(kind: .remote, url: URL(string: "https://dockge.example.com")!),
+    ])
+
+    func makeSession(server: MockDockge, secrets: InMemorySecretStore = InMemorySecretStore(), snapshots: InMemorySnapshotStore = InMemorySnapshotStore(), token: String? = nil) -> ServerSession {
+        if let token { try? secrets.set(token, for: .dockgeToken(server: config.id)) }
+        var dependencies = ServerSession.Dependencies.mock(server, secrets: secrets, backoff: Backoff(initial: .milliseconds(20), maximum: .milliseconds(100), jitter: 0))
+        dependencies.snapshots = snapshots
+        return ServerSession(config: config, dependencies: dependencies)
+    }
+
+    func until(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(3)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    @Test func withoutTokenAsksForLoginThenConnects() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        let secrets = InMemorySecretStore()
+        let session = makeSession(server: server, secrets: secrets)
+        session.start()
+        #expect(await until { session.phase == .needsLogin(nil) })
+
+        #expect(try await session.login(username: "demo", password: "demo") == .loggedIn(token: MockDockge.demoToken))
+        #expect(try secrets.string(for: .dockgeToken(server: config.id)) == MockDockge.demoToken)
+        #expect(await until { session.isConnected && session.stacks.count == 5 })
+        #expect(session.resolution?.reason == .wifiRuleMatched("HomeNet"))
+        #expect(session.serverInfo?.version == Dockge.supportedVersion)
+        #expect(session.capabilities.serviceActions == false)
+    }
+
+    @Test func wrongPasswordThrowsAndStoresNothing() async throws {
+        let secrets = InMemorySecretStore()
+        let session = makeSession(server: .demo(), secrets: secrets)
+        await #expect(throws: DockgeError.authenticationFailed("authIncorrectCreds")) {
+            try await session.login(username: "demo", password: "nope")
+        }
+        #expect(secrets.count == 0)
+    }
+
+    @Test func twoFactorLogin() async throws {
+        let server = MockDockge(accounts: ["admin": "pw"], twoFactorCode: "424242")
+        let session = makeSession(server: server)
+        #expect(try await session.login(username: "admin", password: "pw") == .twoFactorRequired)
+        guard case .loggedIn = try await session.login(username: "admin", password: "pw", twoFactorCode: "424242") else {
+            Issue.record("expected login")
+            return
+        }
+        #expect(await until { session.isConnected })
+    }
+
+    @Test func storedTokenConnectsAndSavesSnapshot() async throws {
+        let snapshots = InMemorySnapshotStore()
+        let session = makeSession(server: .demo(), snapshots: snapshots, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected && !session.stacks.isEmpty })
+        #expect(snapshots.load(server: config.id)?.stacksByAgent[""]?.count == 5)
+        #expect(session.isShowingSnapshot == false)
+    }
+
+    @Test func showsSnapshotBeforeConnecting() async throws {
+        let snapshots = InMemorySnapshotStore()
+        snapshots.save(StackSnapshot(savedAt: Date(timeIntervalSince1970: 0), stacksByAgent: ["": [StackSummary(name: "old", status: .running)]]), server: config.id)
+        let session = makeSession(server: .demo(), snapshots: snapshots, token: MockDockge.demoToken)
+        #expect(session.isShowingSnapshot)
+        #expect(session.stacks.map(\.name) == ["old"])
+
+        session.start()
+        #expect(await until { !session.isShowingSnapshot })
+        #expect(session.stacks.map(\.name).contains("immich"))
+    }
+
+    @Test func revokedTokenAsksForLoginAndForgetsToken() async throws {
+        let server = MockDockge.demo()
+        await server.revokeTokens()
+        let secrets = InMemorySecretStore()
+        let session = makeSession(server: server, secrets: secrets, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { if case .needsLogin(let message) = session.phase { message != nil } else { false } })
+        #expect(try secrets.string(for: .dockgeToken(server: config.id)) == nil)
+    }
+
+    @Test func reconnectsAfterConnectionDrops() async throws {
+        let server = MockDockge.demo()
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+        #expect(await server.connectionCount == 1)
+
+        await server.dropAllConnections()
+        #expect(await until { !session.isConnected })
+        #expect(await until { session.isConnected })
+        #expect(await server.connectionCount == 2)
+    }
+
+    @Test func retriesWhileUnreachable() async throws {
+        let server = MockDockge.demo()
+        await server.setReachable(false)
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { if case .waitingToRetry(let attempt, _) = session.phase { attempt >= 2 } else { false } })
+
+        await server.setReachable(true)
+        #expect(await until { session.isConnected })
+    }
+
+    @Test func actionsUpdateStacksAndStreamOutput() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(30))
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected && !session.stacks.isEmpty })
+
+        let ref = StackRef.local("paperless")
+        let output = session.terminal(TerminalName.compose(ref))
+        let collected = Task {
+            var lines: [TerminalEvent] = []
+            for await event in output {
+                lines.append(event)
+                if case .exit = event { break }
+            }
+            return lines
+        }
+        try await session.withConnection { try await $0.startStack(ref) }
+
+        let events = await collected.value
+        #expect(events.contains(.output("$ docker compose up\r\n")))
+        #expect(events.last == .exit(code: 0))
+        #expect(await until { session.stacks.first { $0.name == "paperless" }?.status == .running })
+    }
+
+    @Test func withConnectionRequiresConnection() async {
+        let session = makeSession(server: .demo())
+        await #expect(throws: DockgeError.notConnected) { try await session.refresh() }
+    }
+
+    @Test func networkChangeReconnects() async throws {
+        let server = MockDockge.demo()
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+        session.networkDidChange()
+        #expect(await until { session.isConnected })
+        #expect(await server.connectionCount >= 2)
+    }
+
+    @Test func updatingConfigReconnects() async throws {
+        let server = MockDockge.demo()
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+        var edited = config
+        edited.selectionMode = .remote
+        session.update(config: edited)
+        #expect(await until { session.resolution?.reason == .manualOverride && session.isConnected })
+    }
+
+    @Test func logoutForgetsEverything() async throws {
+        let secrets = InMemorySecretStore()
+        let snapshots = InMemorySnapshotStore()
+        let session = makeSession(server: .demo(), secrets: secrets, snapshots: snapshots, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected && !session.stacks.isEmpty })
+
+        await session.logout()
+        #expect(session.phase == .needsLogin(nil))
+        #expect(session.stacks.isEmpty)
+        #expect(secrets.count == 0)
+        #expect(snapshots.load(server: config.id) == nil)
+    }
+
+    @Test func stopDisconnects() async throws {
+        let server = MockDockge.demo()
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+        await session.stop()
+        #expect(session.phase == .stopped)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await server.openConnections == 0)
+    }
+
+    @Test func mockRuntimeSessionConnects() async throws {
+        let session = DeckhandRuntime.makeMockSession(loggedIn: true, server: .demo(actionDuration: .milliseconds(10)))
+        session.start()
+        #expect(await until { session.isConnected && session.stacks.count == 5 })
+    }
+}
