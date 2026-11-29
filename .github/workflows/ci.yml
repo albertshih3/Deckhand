@@ -31,6 +31,35 @@ jobs:
         working-directory: DeckhandKit
         run: swift test
 
+  dockge-integration:
+    name: dockge-integration
+    # DockgeClient on Linux against a real, throwaway Dockge (macOS runners have no Docker).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: swift:6.4-noble
+    services:
+      dockge:
+        image: louislam/dockge:1.5.0 # keep in sync with DockgeClient.supportedDockgeVersion
+        env:
+          DOCKGE_STACKS_DIR: /opt/stacks
+        volumes:
+          - /var/run/docker.sock:/var/run/docker.sock
+          - /opt/stacks:/opt/stacks # host path must equal container path
+    env:
+      DECKHAND_IT_URL: http://dockge:5001
+    steps:
+      - uses: actions/checkout@v7
+      - name: Wait for Dockge
+        run: |
+          for _ in $(seq 1 60); do
+            if timeout 1 bash -c '</dev/tcp/dockge/5001' 2>/dev/null; then echo "Dockge is up"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::Dockge did not start"; exit 1
+      - name: swift test (Linux)
+        working-directory: DeckhandKit
+        run: swift test
+
   ios:
     name: ios
     runs-on: macos-latest

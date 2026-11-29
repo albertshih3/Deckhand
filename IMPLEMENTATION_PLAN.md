@@ -1,0 +1,247 @@
+# Deckhand — Implementation Plan
+
+> Status: **Draft for review** · Drafted 2026-11-28 from a design interview ("grill-me" session).
+> Nothing in this document has been implemented yet.
+
+## 1. Problem & goal
+
+Managing [Dockge](https://github.com/louislam/dockge) stacks from a phone means opening the Dockge web UI in Safari, waiting, and keeping the phone on that tab while an update runs. **Deckhand** is a native Apple app (iPhone, iPad, Mac; Watch later) that does everything you need to manage Dockge stacks, with a simpler interface, and lets you **start an update and walk away**.
+
+It must look and feel like an Apple-made app. It is built for one user today, but nothing in it should depend on that user's setup, so it can be released publicly later.
+
+### Roadmap at a glance
+
+| Phase | Theme | Headline |
+|---|---|---|
+| **v1** | App talks directly to Dockge | Full stack management, LAN/remote auto-switching, Cloudflare Access, iCloud sync, "hit update and leave" with completion notifications |
+| **v1.x** | Polish | YAML syntax highlighting, interactive container shell, composerize, Watch app (glance + quick actions), local Live Activity experiment |
+| **v2** | Optional companion service | Push-driven Live Activities, image-update detection, "Update All", push via hosted relay |
+
+## 2. Decision log
+
+| # | Decision | Choice |
+|---|---|---|
+| D1 | Backend | Dockge (Socket.IO API; no REST). Target **the latest Dockge release** (1.5.0) (protocol checked against `louislam/dockge@0329dab`, Oct 2026). |
+| D2 | Architecture | **v1 talks to Dockge directly.** The v2 companion is **optional, never required**; features that need it are hidden (not shown as broken) when it's missing. |
+| D3 | Reachability | Direct LAN IP **and** a remote URL behind **Cloudflare Access** are both first-class. |
+| D4 | Proxy auth | Custom headers per endpoint, with a **Cloudflare Access service token** preset (`CF-Access-Client-Id` / `CF-Access-Client-Secret`). No web-view SSO in v1. |
+| D5 | Endpoints | **One server, ordered list of endpoints**, chosen automatically. |
+| D6 | Endpoint selection | **Hybrid**: Wi-Fi-name rules (when location permission is granted), else a quick reachability probe, plus a manual Local / Remote / Auto override. |
+| D7 | Multi-host | **Multiple servers** and **Dockge agents** supported in v1; the UI stays hidden until there's a second one. |
+| D8 | v1 scope | Section 6. Deferred: interactive shell, composerize, Dockge settings/agent admin, first-time setup. |
+| D9 | Editor | v1: plain monospace editor with line numbers, keyboard accessory row, validation before save. Syntax highlighting in v1.x. |
+| D10 | Persistence | SwiftData (configs) + Keychain (secrets) + in-memory live state + a small last-known snapshot. **Dockge password is never stored**; only the JWT is. |
+| D11 | Sync | iCloud sync **on by default** (CloudKit SwiftData + synchronizable Keychain items, including CF tokens), with a toggle to turn it off. |
+| D12 | Watch | Deferred to v1.x. v1 ships a placeholder screen so the target keeps building. |
+| D13 | Background | v1 runs long actions as **`BGContinuedProcessingTask`** and sends a local notification when done. |
+| D14 | Platforms | Minimum **iOS / iPadOS / macOS / watchOS 26.0** (lowered from 27.2). Native SwiftUI on macOS (not Catalyst). Liquid Glass / stock components. |
+| D15 | Socket.IO | **Our own minimal Engine.IO v4 / Socket.IO v5 client** on `URLSessionWebSocketTask`; remove `socket.io-client-swift` + Starscream. |
+| D16 | Modules | `DockgeClient` (Foundation-only, builds on Linux) + `DeckhandKit` (Apple-only) + app targets (SwiftUI only). |
+| D17 | Testing | TDD for `DockgeClient` and endpoint selection. Real-Dockge integration tests on a Linux CI job, plus an opt-in local run against your own instance that only touches `deckhand-it-*` stacks. |
+| D18 | v2 push | Hosted **push relay** (e.g. Cloudflare Worker) signs and sends to APNs; **fallback: app polls the companion** for users who don't want to use the relay. |
+| D19 | v2 updates | Companion compares local image digests with registry manifest digests on a schedule, and runs Update All as `updateStack` one stack at a time. |
+
+## 3. Dockge protocol notes (verified against source)
+
+These are the facts the client design depends on:
+
+- **Transport:** Socket.IO server `~4.8` (Engine.IO v4, Socket.IO protocol v5). We use **WebSocket transport only** (`/socket.io/?EIO=4&transport=websocket`); Cloudflare Tunnel supports WebSockets.
+- **Auth**
+  - `login({username, password, token?}, cb)`. Replies `{ok, token}`, or `{tokenRequired: true}` when 2FA is enabled; then call again with `token` = the TOTP code.
+  - `loginByToken(jwt, cb)`. A JWT stops working after a password change, so the app asks for login again.
+- **Agents:** every stack/terminal call can be wrapped as `emit("agent", endpoint, eventName, ...args)`. `""` means the server you're connected to. The server sends events back wrapped the same way (`"agent"` → `(eventName, ...)`). Stacks are addressed as **(server, agentEndpoint, stackName)** everywhere.
+- **Stack calls** (all ack with `{ok, msg}` or an error): `requestStackList`, `getStack(name)`, `saveStack(name, yaml, env, isAdd)`, `deployStack(name, yaml, env, isAdd)`, `startStack`, `stopStack`, `restartStack`, `updateStack`, `downStack`, `deleteStack`, `serviceStatusList(name)`, `start/stop/restartService(name, service)`, `dockerStats`.
+- **Long actions ack when they finish.** `updateStack` waits for `compose pull` (then `up -d --remove-orphans` **only if the stack is running**), then acks. The work runs on the server whether or not the client stays connected.
+- **Pushed events:** `stackList` (server sends it after changes), `terminalWrite(terminalName, data)`, `terminalExit(terminalName, code)`, `info`, `agentList`, `agentStatus`, `refresh`.
+- **Terminals**
+  - Compose progress: `compose-<endpoint>-<stack>`
+  - Stack logs: `combined-<endpoint>-<stack>` (`compose logs -f --tail 100`; join via `terminalJoin`, leave via `leaveCombinedTerminal`)
+  - Output is raw PTY bytes with ANSI escapes and cursor movement (compose progress bars), so we need an ANSI-aware renderer.
+- **Stack status codes:** `UNKNOWN 0`, `CREATED_FILE 1`, `CREATED_STACK 2`, `RUNNING 3`, `EXITED 4`.
+- **Logs are per stack, not per container.** Dockge only exposes a combined stack log stream. Per-container filtering is done client-side by the compose service prefix.
+
+## 4. Architecture
+
+```
+┌──────────────────────────── App targets (SwiftUI only) ────────────────────────────┐
+│ Deckhand (iOS/iPadOS/macOS)                      Deckhand Watch App (placeholder)  │
+└───────────────────────────────────────┬────────────────────────────────────────────┘
+                                        │ @Observable stores
+┌──────────────────────────── DeckhandKit (Apple-only) ──────────────────────────────┐
+│ ServerStore (SwiftData+CloudKit)   SecretStore (Keychain, synchronizable)          │
+│ EndpointResolver (Wi-Fi rules · reachability probe · override · NWPathMonitor)     │
+│ ServerSession (connect/auth/reconnect, live stack state, snapshot cache)           │
+│ ActionCoordinator (BGContinuedProcessingTask, progress, local notifications)       │
+└───────────────────────────────────────┬────────────────────────────────────────────┘
+                                        │
+┌──────────────────────────── DockgeClient (Foundation-only, Linux OK) ──────────────┐
+│ DockgeTransport protocol ─▶ WebSocketTransport (URLSessionWebSocketTask)           │
+│ EngineIOConnection (open, ping/pong, close)                                        │
+│ SocketIOClient actor (connect "40", events "42", acks "43", emit→async ack)        │
+│ DockgeAPI (typed calls, agent wrapping)  Models (Codable)  TerminalStream + ANSI   │
+└────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 4.1 `DockgeClient`
+
+- **`DockgeTransport`** protocol: `connect(URLRequest)`, `send(String)`, `incoming: AsyncThrowingStream<String>`, `close()`. The real implementation uses `URLSessionWebSocketTask`; the test implementation is a scripted fake. Headers (CF Access) sit on the `URLRequest`, so they're sent on the upgrade by construction.
+- **`EngineIOConnection`** handles the `0{sid,pingInterval,pingTimeout}` open packet, answers `2` (ping) with `3` (pong), and detects a dead connection from `pingInterval + pingTimeout`.
+- **`SocketIOClient`** (actor):
+  - namespace connect `40`
+  - `emit(event, args…) async throws -> JSON` using ack ids (`42<id>[…]` / `43<id>[…]`), with per-call timeouts. Long actions get a generous or no timeout, and their progress is observed through terminal events.
+  - `events: AsyncStream<(String, [JSON])>`
+  - reconnect with exponential backoff and jitter
+  - no binary packets, rooms or other namespaces
+- **`DockgeAPI`**: typed wrappers (`func updateStack(_ ref: StackRef) async throws`), `StackRef { agent: String; name: String }`, error mapping (`.authRequired`, `.twoFactorRequired`, `.server(msg)`, `.timeout`, `.disconnected`).
+- **`TerminalStream`**: `AsyncStream<TerminalChunk>` per terminal name, plus `ANSIScreen`, a small VT subset (CR, LF, CUU/CUD, EL, SGR colours) that turns progress output into clean lines.
+- Swift 6.2 strict concurrency, everything `Sendable`. No Apple-only imports, so the v2 companion can reuse it.
+
+### 4.2 `DeckhandKit`
+
+- **Models (SwiftData, CloudKit-compatible:** every property optional or defaulted, no unique constraints)
+  - `Server { id, name, endpoints: [Endpoint], selectionMode (auto/local/remote), companion: CompanionConfig?, sortOrder }`
+  - `Endpoint { id, kind (local/remote), url, wifiRules: [String], headerPreset (none/cloudflareAccess/custom), order }`
+  - `CompanionConfig` is reserved for v2 (URL + pairing-key reference) and unused in v1.
+- **`SecretStore`:** Keychain, `kSecAttrSynchronizable` set from the sync toggle. It holds the Dockge JWT per server and the header values per endpoint (CF client ID/secret, custom header values). Header **names** are stored in SwiftData; **values** in the Keychain.
+- **`EndpointResolver`**
+  1. If there's a manual override, use it.
+  2. If Wi-Fi rules exist and location is authorized: current SSID (`NEHotspotNetwork.fetchCurrent` on iOS, CoreWLAN on macOS) matches a rule → use the local endpoint.
+  3. Otherwise probe the local endpoint (HTTP `GET /` with a ~1.5 s timeout, cancelled as soon as the remote one is chosen), falling back to remote.
+  4. `NWPathMonitor` changes trigger re-resolution and a smooth reconnect.
+
+  Exposes `activeEndpoint` + `reason` for the UI badge ("Local · HomeNet", "Remote").
+- **`ServerSession`** (`@Observable`, one per server) handles connect → `loginByToken` → initial `requestStackList` → applies pushed `stackList`/`agentList`. It exposes `connectionState`, `agents` and `stacks[agent]`, saves a **snapshot** (stack names + statuses + timestamp) for instant launch, and pauses or resumes with scene phase.
+- **`ActionCoordinator`** runs user-started long actions (update, deploy, pull/restart, later Update All):
+  - registers a `BGContinuedProcessingTask` with a title ("Updating immich") and progress derived from terminal output (e.g. pulled layers / total)
+  - keeps the session alive, waits for the ack or `terminalExit`
+  - posts a local notification ("✅ immich updated" / "❌ … tap for log") and deep-links to the action log
+
+  If the system ends the task early, it marks the action as "result unknown". On next launch it checks status again and fills in the result. macOS runs actions directly with no task wrapper.
+- **Mock mode:** `DECKHAND_MOCK=1` launch argument swaps in a fake transport with canned stacks, for UI tests and previews.
+
+### 4.3 App (SwiftUI)
+
+- **Navigation:** `NavigationSplitView` on iPad and Mac (Servers → Stacks → Detail); stack navigation on iPhone. The server switcher appears only when there are 2+ servers, and agent sections only when there are 2+ agents.
+- **Screens**
+  1. **Onboarding / Add Server:** name, endpoints (local URL, remote URL), "Behind Cloudflare Access" toggle → client ID + secret, optional custom headers, Wi-Fi rule ("Use local on: [current network]") with an explanation before the permission prompt, then a **Test connection** button showing which endpoint answered and why.
+  2. **Login:** username, password, then a 2FA code field when `tokenRequired`.
+  3. **Stack list:** status dot plus a capsule (Running / Exited / Partial / Inactive), search, pinned favourites at the top, pull-to-refresh, swipe actions (Update, Restart, Stop/Start), context menu, and a connection badge.
+  4. **Stack detail:** header with status and primary actions (Update, Restart, Stop/Start, more…), services list (image, state, ports, health, CPU/mem from `dockerStats`, per-service start/stop/restart), Logs, Edit, and the last action's output.
+  5. **Action sheet:** live, ANSI-rendered compose progress, with a "You can leave; we'll notify you" hint.
+  6. **Logs:** streaming stack logs, a service filter, pause/auto-scroll, monospace with Dynamic Type.
+  7. **Editor:** tabs for `compose.yaml` / `.env`, line numbers, accessory row (`:` `-` `"` `#` `{}` `[]`, indent/outdent, Tab = 2 spaces), "Save" / "Save & Deploy", and validation errors shown at their line.
+  8. **New stack:** name (validated like Dockge: lowercase, `[a-z0-9_-]`), then the editor with a starter template.
+  9. **Settings:** servers, iCloud sync toggle, notifications, Wi-Fi permission status, about / licenses.
+- **Destructive actions** (Down, Delete, Stop) always ask for confirmation. Delete requires typing the stack name.
+- **Mac:** menu commands and shortcuts (⌘R restart, ⌘U update, ⌘E edit, ⌘F search), a Settings scene, and multiple windows.
+- **Accessibility:** VoiceOver labels on every status indicator (never colour alone), Dynamic Type, Reduce Motion respected.
+
+### 4.4 Platform configuration
+
+- **Deployment targets:** iOS / macOS / watchOS **26.0** in the Xcode targets (already 26 in `Package.swift`).
+- **Info.plist / entitlements**
+  - `NSLocalNetworkUsageDescription`, needed to reach LAN IPs on iOS.
+  - ATS: `NSAllowsLocalNetworking` for LAN http. Plain http to non-local hostnames needs `NSAllowsArbitraryLoads`, which needs a justification for App Review. Proposal: allow it, and show an "insecure connection" warning in the UI for any non-local http endpoint.
+  - `com.apple.developer.networking.wifi-info` (Access Wi-Fi Information) plus `NSLocationWhenInUseUsageDescription`.
+  - iCloud (CloudKit container `iCloud.net.hackfoundry.Deckhand`) and Keychain sharing.
+  - `BGTaskSchedulerPermittedIdentifiers` for the continued-processing task.
+  - Notifications (requested on the first long action, not at launch).
+  - macOS App Sandbox: outgoing network client and location.
+
+## 5. Testing & CI
+
+| Layer | What | Where |
+|---|---|---|
+| `DockgeClient` unit | Packet encode/decode, ack matching, ping/pong, reconnect, agent wrapping, error mapping, ANSI rendering. **TDD.** | `kit-tests` (macOS) + new Linux job |
+| `DeckhandKit` unit | EndpointResolver decision table (rules × permission × probe × override), session state machine, snapshot cache, ActionCoordinator with a fake clock/transport | `kit-tests` |
+| Integration (CI) | Real `louislam/dockge:1.5.0` container on `ubuntu-latest`: setup admin → login (+2FA case) → list → create/deploy `deckhand-it-<run>` (`nginx:alpine`) → update → stop → logs stream → delete | **new `dockge-integration` job**: required for staging/main, advisory on develop |
+| Integration (local, opt-in) | Same suite against **your** Dockge via `.env.integration` (git-ignored): URL, credentials, CF headers. Read-only tests by default; destructive tests need `DECKHAND_IT_DESTRUCTIVE=1` and only touch `deckhand-it-*` stacks it created this run (refuses if a leftover exists). | `swift test --filter Integration` |
+| UI | A few XCUITest smoke flows in mock mode: add server, list, update with progress, edit + save | existing `ui-tests` job |
+
+Notes:
+- The Linux job needs `DockgeClient` to build without Apple-only frameworks. `URLSessionWebSocketTask` on Linux comes from `FoundationNetworking`, imported behind `#if canImport(FoundationNetworking)`.
+- CONTRIBUTING.md's CI table gets updated with the new job.
+
+## 6. Milestones (each ≈ one PR into `develop`, Conventional Commit titles)
+
+### M0 — Foundation
+1. `build: lower deployment targets to 26.0`: Xcode targets to 26.0, to match `Package.swift`.
+2. `build(kit): split DockgeClient and DeckhandKit modules`: remove `socket.io-client-swift` / Starscream, add the `DockgeClient` target and test targets, set strict concurrency.
+3. `ci: add Linux dockge-integration job`: Dockge service container, setup script, `swift test` on Linux (initially just a smoke test).
+
+### M1 — `DockgeClient` (TDD)
+4. `feat(client): Engine.IO/Socket.IO v4 client over URLSessionWebSocketTask`
+5. `feat(client): typed Dockge API, models and agent addressing`: auth (incl. 2FA), stack and service calls, pushed events.
+6. `feat(client): terminal streams and ANSI screen renderer`
+7. `test(client): integration suite against real Dockge`: CI + opt-in local.
+
+### M2 — `DeckhandKit`
+8. `feat(kit): server/endpoint models with CloudKit sync and Keychain secrets`
+9. `feat(kit): endpoint resolver with Wi-Fi rules, probe and override`
+10. `feat(kit): ServerSession with reconnect and snapshot cache`
+11. `feat(kit): mock transport and launch-argument mock mode`
+
+### M3 — App: connect & browse
+12. `feat(app): onboarding, add server, Cloudflare Access, test connection`
+13. `feat(app): login with 2FA`
+14. `feat(app): stack list with status, search, favourites, swipe actions`
+15. `feat(app): stack detail with services and stats`
+
+### M4 — App: act & watch
+16. `feat(app): stack and service actions with live progress output`
+17. `feat(kit): ActionCoordinator with BGContinuedProcessingTask and notifications`
+18. `feat(app): streaming stack logs with service filter`
+
+### M5 — App: edit & create
+19. `feat(app): compose/.env editor with accessory row and validation`
+20. `feat(app): create, save, deploy and delete stacks`
+
+### M6 — Ship v1
+21. `feat(mac): commands, shortcuts, settings scene`
+22. `feat(watch): placeholder screen`
+23. `test(ui): smoke flows in mock mode`
+24. `chore: accessibility pass, app icon, privacy strings, TestFlight`
+25. `docs: README with setup guide (incl. Cloudflare Access Service Auth policy)`
+
+**Definition of done for v1:** from your iPhone, away from home through Cloudflare Access, you can browse, edit, create, deploy, update, stop and delete stacks. You can tap Update, lock the phone, and get a notification with the result. At home it uses the LAN IP automatically.
+
+## 7. Later phases (planned, not designed in detail)
+
+### v1.x
+- YAML syntax highlighting in the editor.
+- Interactive container shell (`interactiveTerminal`), likely using SwiftTerm.
+- Composerize (`docker run` → compose).
+- **Watch app:** stack list with status, quick Restart/Update/Stop relayed through the iPhone over WatchConnectivity, a status-summary complication.
+- Experiment: a locally updated Live Activity while a continued-processing task is alive.
+
+### v2: optional companion (`deckhand-companion`)
+- A small container that runs next to Dockge. Probably Swift on Linux, reusing `DockgeClient`.
+- Holds its own Dockge session, so it sees when actions finish without the app → push updates to **Live Activities** and notifications.
+- **Image update detection:** local image digest vs. registry manifest digest (Docker Hub, GHCR, others; anonymous or with credentials; respects rate limits) on a schedule → "Updates available" list → **Update All** (`updateStack` one at a time).
+- **Push:** companion → **hosted push relay** (e.g. a Cloudflare Worker holding the APNs key) → APNs. Payloads are minimal and/or end-to-end encrypted with the app↔companion pairing key. **Fallback:** the app polls the companion during background refresh, so no third-party relay is used.
+- Pairing: the app scans a QR code / enters a code shown by the companion → stores the companion URL + pairing key in `CompanionConfig`.
+
+## 8. Risks & mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Dockge protocol changes (undocumented API) | Pin the tested Dockge version in CI. The `info` event gives the server version, so the app warns on untested majors. Typed API layer isolates changes. |
+| Socket.IO edge cases in our client | Packet-level unit tests + real-server integration tests on every PR. |
+| Cloudflare Access still redirects to the browser login | Clear error ("Got Cloudflare login page: check your Service Auth policy") found by detecting the redirect/HTML response; setup guide. |
+| `BGContinuedProcessingTask` ended early by the system | Server finishes the work anyway; the app checks status again on next launch and shows the result. |
+| ANSI progress output renders badly | `ANSIScreen` with fixture tests captured from real compose output; fall back to stripped plain text. |
+| App Review: arbitrary http loads, location for Wi-Fi | Location only asked for when a Wi-Fi rule is set up, with a clear reason; warning shown on insecure endpoints; write-up in review notes. |
+| CloudKit schema limits | Keep SwiftData models CloudKit-safe from day one (optional/defaulted properties, no uniqueness). |
+
+## 9. Resolved follow-ups (2026-11-28)
+
+| # | Question | Decision |
+|---|---|---|
+| D20 | YAML validation before save | **Yams** (libyaml) for local validation with line-level errors; added in M5. |
+| D21 | Dockge's shared `global.env` | **v1.x**. |
+| D22 | App name / bundle ID | Keep **Deckhand** / `net.hackfoundry.Deckhand` for now. |
+| D23 | Dockge version support | **Latest Dockge release only** (currently 1.5.0). CI pins that tag; bump it when Dockge releases. |
+
+## 10. Still open
+
+- Telemetry / crash reporting: none in v1; revisit before a public release.
