@@ -96,6 +96,10 @@ public final class ServerSession: Identifiable {
     public private(set) var lastUpdated: Date?
     /// True while showing the cached snapshot rather than live data.
     public private(set) var isShowingSnapshot = false
+    /// How many services are up in each running stack, refreshed after every stack list.
+    /// Dockge reports a stack as running when any container runs; this tells partial apart.
+    public private(set) var health: [StackRef: StackHealth] = [:]
+    @ObservationIgnored private var healthTask: Task<Void, Never>?
 
     @ObservationIgnored private let dependencies: Dependencies
     @ObservationIgnored private var runTask: Task<Void, Never>?
@@ -379,6 +383,7 @@ public final class ServerSession: Identifiable {
         switch event {
         case .stackList(let agent, let stacks):
             stacksByAgent[agent] = stacks
+            scheduleHealthRefresh()
             lastUpdated = dependencies.now()
             isShowingSnapshot = false
             dependencies.snapshots.save(StackSnapshot(savedAt: lastUpdated!, stacksByAgent: stacksByAgent), server: id)
@@ -401,6 +406,32 @@ public final class ServerSession: Identifiable {
         default:
             break
         }
+    }
+
+    /// Re-reads service statuses of running stacks shortly after the list changes (coalesced).
+    private func scheduleHealthRefresh() {
+        healthTask?.cancel()
+        healthTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await self?.refreshHealth()
+        }
+    }
+
+    /// Fetches service statuses for every running stack and updates `health`.
+    public func refreshHealth() async {
+        let running = stacks.filter { $0.status == .running && $0.isManagedByDockge }.map(\.ref)
+        var updated: [StackRef: StackHealth] = [:]
+        for ref in running {
+            guard !Task.isCancelled else { return }
+            if let statuses = try? await withConnection({ try await $0.serviceStatus(ref) }) {
+                updated[ref] = StackHealth(statuses: statuses)
+            } else if let previous = health[ref] {
+                updated[ref] = previous
+            }
+        }
+        guard !Task.isCancelled else { return }
+        health = updated
     }
 
     private func endTerminalSubscriptions() {

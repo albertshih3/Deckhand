@@ -17,18 +17,27 @@ public actor MockDockge {
         public var composeYAML: String
         public var composeENV: String
         public var isManagedByDockge: Bool
+        /// Services whose containers are stopped while the stack runs (a partly running stack).
+        public var stoppedServices: Set<String>
 
-        public init(name: String, status: StackStatus, composeYAML: String, composeENV: String = "", isManagedByDockge: Bool = true) {
+        public init(name: String, status: StackStatus, composeYAML: String, composeENV: String = "",
+                    isManagedByDockge: Bool = true, stoppedServices: Set<String> = []) {
             self.name = name
             self.status = status
             self.composeYAML = composeYAML
             self.composeENV = composeENV
             self.isManagedByDockge = isManagedByDockge
+            self.stoppedServices = stoppedServices
         }
     }
 
     public var version: String
-    public private(set) var stacks: [String: Stack]
+    /// Stacks on the connected server (agent "").
+    public var stacks: [String: Stack] { stacksByAgent[""] ?? [:] }
+    /// Stacks per agent endpoint ("" is the connected server).
+    public private(set) var stacksByAgent: [String: [String: Stack]]
+    /// Remote Dockge agents: endpoint → display name.
+    public private(set) var agents: [String: String] = [:]
     /// Simulated time a compose action takes (spread over its output lines).
     public var actionDuration: Duration
     /// Stacks whose compose actions fail.
@@ -63,7 +72,7 @@ public actor MockDockge {
         self.version = version
         self.accounts = accounts
         self.twoFactorCode = twoFactorCode
-        self.stacks = Dictionary(uniqueKeysWithValues: stacks.map { ($0.name, $0) })
+        self.stacksByAgent = ["": Dictionary(uniqueKeysWithValues: stacks.map { ($0.name, $0) })]
         self.actionDuration = actionDuration
     }
 
@@ -79,6 +88,14 @@ public actor MockDockge {
         if failing { failingStacks.insert(stack) } else { failingStacks.remove(stack) }
     }
     public func setActionDuration(_ duration: Duration) { actionDuration = duration }
+    /// Adds a remote Dockge agent with its own stacks.
+    public func addAgent(endpoint: String, name: String, stacks: [Stack]) {
+        agents[endpoint] = name
+        stacksByAgent[endpoint] = Dictionary(uniqueKeysWithValues: stacks.map { ($0.name, $0) })
+    }
+    public func setStoppedServices(_ services: Set<String>, in stack: String, agent: String = "") {
+        stacksByAgent[agent]?[stack]?.stoppedServices = services
+    }
     public func setVersion(_ version: String) { self.version = version }
     /// Invalidates every issued token (like a password change).
     public func revokeTokens() { tokenGeneration += 1 }
@@ -172,16 +189,17 @@ public actor MockDockge {
             guard authenticated.contains(id),
                   let endpoint = args.first?.stringValue,
                   let name = args.dropFirst().first?.stringValue else { return }
-            guard endpoint.isEmpty else { return await ack(["ok": false, "msg": "Agent not found"]) }
-            await handleAgent(name, Array(args.dropFirst(2)), ack: ack, from: id)
+            guard endpoint.isEmpty || agents[endpoint] != nil else { return await ack(["ok": false, "msg": "Agent not found"]) }
+            await handleAgent(name, Array(args.dropFirst(2)), agent: endpoint, ack: ack, from: id)
 
         default:
             break // unknown events get no ack, as in Dockge
         }
     }
 
-    private func handleAgent(_ event: String, _ args: [JSONValue], ack: @escaping @Sendable (JSONValue) async -> Void, from id: UUID) async {
+    private func handleAgent(_ event: String, _ args: [JSONValue], agent: String, ack: @escaping @Sendable (JSONValue) async -> Void, from id: UUID) async {
         let name = args.first?.stringValue ?? ""
+        let stacks = stacksByAgent[agent] ?? [:]
         let newer = Dockge.Capabilities(version: version)
         switch event {
         case "requestStackList":
@@ -191,43 +209,43 @@ public actor MockDockge {
         case "getStack":
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
             // Like Dockge: fetching a managed stack joins its combined log terminal.
-            if stack.isManagedByDockge { subscribeLogs(name, id) }
-            await ack(["ok": true, "stack": Self.json(stack, detail: true)])
+            if stack.isManagedByDockge, agent.isEmpty { subscribeLogs(name, id) }
+            await ack(["ok": true, "stack": Self.json(stack, detail: true, endpoint: agent)])
 
         case "saveStack", "deployStack":
             let yaml = args.dropFirst().first?.stringValue ?? ""
             let env = args.dropFirst(2).first?.stringValue ?? ""
             let isAdd = args.dropFirst(3).first?.boolValue ?? false
             let previousStatus = stacks[name]?.status
-            if let error = save(name: name, yaml: yaml, env: env, isAdd: isAdd) {
+            if let error = save(name: name, yaml: yaml, env: env, isAdd: isAdd, agent: agent) {
                 return await ack(["ok": false, "msg": .string(error)])
             }
             if event == "saveStack" {
                 await ack(["ok": true, "msg": "Saved", "msgi18n": true])
                 await sendStackList()
             } else {
-                let script = composeScript(name)
+                let script = composeScript(name, agent: agent)
                 let deployed = previousStatus.map { $0 != .createdFile } ?? false
                 let blocks = (deployed ? [] : [script.pull()]) + [script.up(recreate: previousStatus == .running)]
-                runAction(name, verb: "up -d --remove-orphans", blocks: blocks, final: .running, ack: ack, from: id)
+                runAction(name, agent: agent, verb: "up -d --remove-orphans", blocks: blocks, final: .running, ack: ack, from: id)
             }
 
-        case "startStack": await stackAction(name, "up -d --remove-orphans", { [$0.up(recreate: false)] }, .running, ack, id)
-        case "stopStack": await stackAction(name, "stop", { [$0.stop()] }, .exited, ack, id)
-        case "restartStack": await stackAction(name, "restart", { [$0.restart()] }, .running, ack, id)
+        case "startStack": await stackAction(name, agent, "up -d --remove-orphans", { [$0.up(recreate: false)] }, .running, ack, id)
+        case "stopStack": await stackAction(name, agent, "stop", { [$0.stop()] }, .exited, ack, id)
+        case "restartStack": await stackAction(name, agent, "restart", { [$0.restart()] }, .running, ack, id)
         case "updateStack":
             let wasRunning = stacks[name]?.status == .running
-            await stackAction(name, "pull", { wasRunning ? [$0.pull(), $0.up(recreate: true)] : [$0.pull()] }, wasRunning ? .running : nil, ack, id)
-        case "downStack": await stackAction(name, "down", { [$0.down()] }, .createdFile, ack, id)
+            await stackAction(name, agent, "pull", { wasRunning ? [$0.pull(), $0.up(recreate: true)] : [$0.pull()] }, wasRunning ? .running : nil, ack, id)
+        case "downStack": await stackAction(name, agent, "down", { [$0.down()] }, .createdFile, ack, id)
         case "deleteStack":
             guard stacks[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
-            runAction(name, verb: "down", blocks: [composeScript(name).down()], final: nil, delete: true, ack: ack, from: id)
+            runAction(name, agent: agent, verb: "down", blocks: [composeScript(name, agent: agent).down()], final: nil, delete: true, ack: ack, from: id)
 
         case "serviceStatusList":
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
-            let state = stack.status == .running ? "running" : "exited"
             var list: [String: JSONValue] = [:]
             for service in Self.serviceNames(in: stack.composeYAML) {
+                let state = stack.status == .running && !stack.stoppedServices.contains(service) ? "running" : "exited"
                 list[service] = newer.perContainerStatus
                     ? [["status": .string(state), "name": .string("\(name)-\(service)-1")]]
                     : .string(state)
@@ -237,13 +255,21 @@ public actor MockDockge {
         case "startService", "stopService", "restartService":
             guard newer.serviceActions else { return } // not in 1.5.0: no handler, no ack
             guard stacks[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
+            if let service = args.dropFirst().first?.stringValue {
+                if event == "stopService" {
+                    stacksByAgent[agent]?[name]?.stoppedServices.insert(service)
+                } else {
+                    stacksByAgent[agent]?[name]?.stoppedServices.remove(service)
+                }
+            }
             await ack(["ok": true, "msg": "Done"])
+            await sendStackList()
 
         case "dockerStats":
             guard newer.dockerStats else { return }
             var stats: [String: JSONValue] = [:]
             for stack in stacks.values where stack.status == .running {
-                for service in Self.serviceNames(in: stack.composeYAML) {
+                for service in Self.serviceNames(in: stack.composeYAML) where !stack.stoppedServices.contains(service) {
                     let container = "\(stack.name)-\(service)-1"
                     stats[container] = .object(["Name": .string(container), "CPUPerc": "1.25%", "MemUsage": "42MiB / 1GiB", "MemPerc": "4.10%"])
                 }
@@ -265,7 +291,8 @@ public actor MockDockge {
 
     // MARK: Actions
 
-    private func save(name: String, yaml: String, env: String, isAdd: Bool) -> String? {
+    private func save(name: String, yaml: String, env: String, isAdd: Bool, agent: String) -> String? {
+        let stacks = stacksByAgent[agent] ?? [:]
         guard StackRef.isValidName(name) else { return "Stack name can only contain [a-z][0-9] _ - only" }
         // Dockge parses the YAML (npm "yaml") and does a minimal .env check before saving.
         for (index, line) in yaml.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
@@ -279,25 +306,25 @@ public actor MockDockge {
         if isAdd, stacks[name] != nil { return "Stack name already exists" }
         if !isAdd, stacks[name] == nil { return "Stack not found" }
         let status = stacks[name]?.status ?? .createdFile
-        stacks[name] = Stack(name: name, status: status, composeYAML: yaml, composeENV: env)
+        stacksByAgent[agent, default: [:]][name] = Stack(name: name, status: status, composeYAML: yaml, composeENV: env)
         return nil
     }
 
-    private func stackAction(_ name: String, _ verb: String, _ blocks: (ComposeScript) -> [[[String]]], _ final: StackStatus?, _ ack: @escaping @Sendable (JSONValue) async -> Void, _ id: UUID) async {
-        guard stacks[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
-        runAction(name, verb: verb, blocks: blocks(composeScript(name)), final: final, ack: ack, from: id)
+    private func stackAction(_ name: String, _ agent: String, _ verb: String, _ blocks: (ComposeScript) -> [[[String]]], _ final: StackStatus?, _ ack: @escaping @Sendable (JSONValue) async -> Void, _ id: UUID) async {
+        guard stacksByAgent[agent]?[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
+        runAction(name, agent: agent, verb: verb, blocks: blocks(composeScript(name, agent: agent)), final: final, ack: ack, from: id)
     }
 
-    private func composeScript(_ name: String) -> ComposeScript {
-        let services = stacks[name].map { Self.serviceNames(in: $0.composeYAML) } ?? []
+    private func composeScript(_ name: String, agent: String = "") -> ComposeScript {
+        let services = stacksByAgent[agent]?[name].map { Self.serviceNames(in: $0.composeYAML) } ?? []
         return ComposeScript(stack: name, services: services.isEmpty ? ["web"] : services)
     }
 
     /// Streams compose-style TTY output to the requesting connection (one frame per step,
     /// redrawn in place like compose does), then applies the result and acks.
-    private func runAction(_ name: String, verb: String, blocks: [[[String]]], final: StackStatus?, delete: Bool = false,
+    private func runAction(_ name: String, agent: String = "", verb: String, blocks: [[[String]]], final: StackStatus?, delete: Bool = false,
                            ack: @escaping @Sendable (JSONValue) async -> Void, from id: UUID) {
-        let terminal = TerminalName.compose(.local(name))
+        let terminal = TerminalName.compose(StackRef(agent: agent, name: name))
         let failing = failingStacks.contains(name)
         let frames = ComposeScript.render(failing ? Array(blocks.prefix(1)).map { Array($0.prefix(2)) } : blocks)
         // `actionDuration` is the time a ten-frame action takes; bigger stacks take longer.
@@ -315,18 +342,20 @@ public actor MockDockge {
                 await ack(["ok": false, "msg": .string("Failed to \(verb), please check the terminal output for more information.")])
                 return
             }
-            self.apply(name, final: final, delete: delete)
+            self.apply(name, agent: agent, final: final, delete: delete)
             await self.finishTerminal(terminal, exitCode: 0, to: id)
             await ack(["ok": true, "msg": "Done", "msgi18n": true])
             await self.sendStackList()
         }
     }
 
-    private func apply(_ name: String, final: StackStatus?, delete: Bool) {
+    private func apply(_ name: String, agent: String, final: StackStatus?, delete: Bool) {
         if delete {
-            stacks[name] = nil
+            stacksByAgent[agent]?[name] = nil
         } else if let final {
-            stacks[name]?.status = final
+            stacksByAgent[agent]?[name]?.status = final
+            // Starting, restarting or updating brings every service up.
+            if final == .running { stacksByAgent[agent]?[name]?.stoppedServices = [] }
         }
     }
 
@@ -390,16 +419,22 @@ public actor MockDockge {
 
     private func afterLogin(_ id: UUID) async {
         await emit(to: id, "info", [["version": .string(version), "latestVersion": .string(version), "isContainer": true, "primaryHostname": nil]])
-        await emit(to: id, "agentList", [["ok": true, "agentList": ["": ["url": "", "username": "", "endpoint": "", "name": "", "updatedName": ""]]]])
+        var agentList: [String: JSONValue] = ["": ["url": "", "username": "", "endpoint": "", "name": "", "updatedName": ""]]
+        for (endpoint, name) in agents {
+            agentList[endpoint] = ["url": .string("http://\(endpoint)"), "username": "admin", "endpoint": .string(endpoint), "name": .string(name), "updatedName": .string(name)]
+        }
+        await emit(to: id, "agentList", [["ok": true, "agentList": .object(agentList)]])
         await sendStackList()
     }
 
     /// Like Dockge's `sendStackList`: every logged-in connection gets the list.
     public func sendStackList() async {
-        var list: [String: JSONValue] = [:]
-        for stack in stacks.values { list[stack.name] = Self.json(stack, detail: false) }
-        for id in authenticated {
-            await emitAgent(to: id, "stackList", [["ok": true, "stackList": .object(list), "endpoint": ""]])
+        for (agent, stacks) in stacksByAgent.sorted(by: { $0.key < $1.key }) {
+            var list: [String: JSONValue] = [:]
+            for stack in stacks.values { list[stack.name] = Self.json(stack, detail: false, endpoint: agent) }
+            for id in authenticated {
+                await emitAgent(to: id, "stackList", [["ok": true, "stackList": .object(list), "endpoint": .string(agent)]])
+            }
         }
     }
 
@@ -419,10 +454,10 @@ public actor MockDockge {
 
     // MARK: Helpers
 
-    static func json(_ stack: Stack, detail: Bool) -> JSONValue {
+    static func json(_ stack: Stack, detail: Bool, endpoint: String = "") -> JSONValue {
         var object: [String: JSONValue] = [
             "name": .string(stack.name), "status": .number(Double(stack.status.rawValue)), "tags": [],
-            "isManagedByDockge": .bool(stack.isManagedByDockge), "composeFileName": "compose.yaml", "endpoint": "",
+            "isManagedByDockge": .bool(stack.isManagedByDockge), "composeFileName": "compose.yaml", "endpoint": .string(endpoint),
         ]
         if detail {
             object["composeYAML"] = .string(stack.composeYAML)
@@ -459,8 +494,12 @@ extension MockDockge {
     /// A believable home server for previews, screenshots and the app's mock mode.
     /// Log in with `demo` / `demo`.
     public static func demo(actionDuration: Duration = .seconds(2), version: String = Dockge.supportedVersion) -> MockDockge {
-        func compose(_ services: [(String, String)]) -> String {
-            "services:\n" + services.map { "  \($0.0):\n    image: \($0.1)\n    restart: unless-stopped\n" }.joined()
+        func compose(_ services: [(String, String)], ports: [String: String] = [:]) -> String {
+            "services:\n" + services.map { service in
+                var block = "  \(service.0):\n    image: \(service.1)\n    restart: unless-stopped\n"
+                if let port = ports[service.0] { block += "    ports:\n      - \"\(port)\"\n" }
+                return block
+            }.joined()
         }
         return MockDockge(
             version: version,
@@ -470,8 +509,8 @@ extension MockDockge {
                     ("immich-server", "ghcr.io/immich-app/immich-server:release"),
                     ("immich-machine-learning", "ghcr.io/immich-app/immich-machine-learning:release"),
                     ("redis", "redis:7"), ("database", "tensorchord/pgvecto-rs:pg16"),
-                ]), composeENV: "UPLOAD_LOCATION=/data/photos\nDB_PASSWORD=change-me\n"),
-                Stack(name: "jellyfin", status: .running, composeYAML: compose([("jellyfin", "jellyfin/jellyfin:latest")])),
+                ], ports: ["immich-server": "2283:2283"]), composeENV: "UPLOAD_LOCATION=/data/photos\nDB_PASSWORD=change-me\n", stoppedServices: ["immich-machine-learning"]),
+                Stack(name: "jellyfin", status: .running, composeYAML: compose([("jellyfin", "jellyfin/jellyfin:latest")], ports: ["jellyfin": "8096:8096"])),
                 Stack(name: "paperless", status: .exited, composeYAML: compose([
                     ("webserver", "ghcr.io/paperless-ngx/paperless-ngx:latest"), ("broker", "redis:7"),
                 ])),

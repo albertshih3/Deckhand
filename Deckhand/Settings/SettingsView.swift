@@ -49,11 +49,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    if AppCapabilities.iCloudSync {
-                        Text("Syncs your servers with iCloud and your credentials with iCloud Keychain. Turn off to keep everything on this device only. Server syncing changes take effect the next time Deckhand opens.")
-                    } else {
-                        Text("Syncs your sign-in and access tokens to your other devices with iCloud Keychain. Turn off to keep them on this device only.")
-                    }
+                    Text("Sync your credentials to your other iOS devices via iCloud Keychain. When off, they're only stored on this device.")
                 }
 
                 Section("About") {

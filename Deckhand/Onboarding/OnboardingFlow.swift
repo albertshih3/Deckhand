@@ -64,9 +64,7 @@ struct ServerSetupSteps: View {
     var body: some View {
         switch step {
         case .connect, .address:
-            ServerDetailsStep(draft: draft) {
-                path.append(draft.hasLocal && draft.hasRemote && AppCapabilities.wifiRules ? .wifi : .test)
-            }
+            ServerDetailsStep(draft: draft) { path.append(.test) }
         case .wifi:
             WiFiRuleStep(draft: draft) { path.append(.test) }
         case .test:
@@ -136,26 +134,88 @@ struct ConnectChoiceView: View {
 
 // MARK: - Server
 
-/// Name, home (local) address and remote address with optional Cloudflare Access, on one page.
+/// Server name and URL, an optional local IP with its Wi-Fi network, and Cloudflare Access.
 struct ServerDetailsStep: View {
     @Bindable var draft: ServerDraft
     let onContinue: () -> Void
+    @State private var usesLocalIP: Bool
     @FocusState private var focused: Field?
 
-    private enum Field { case name, local, remote }
+    private enum Field { case name, url, localIP, ssid }
+
+    init(draft: ServerDraft, onContinue: @escaping () -> Void) {
+        self.draft = draft
+        self.onContinue = onContinue
+        self.usesLocalIP = draft.hasLocal
+    }
 
     var body: some View {
         OnboardingPage(symbol: "server.rack", title: "Your Server") {
             Section {
-                TextField("Name", text: $draft.name, prompt: Text("Server Name"))
+                TextField("Server Name", text: $draft.name, prompt: Text("Server Name"))
                     .focused($focused, equals: .name)
                     .submitLabel(.next)
-                    .onSubmit { focused = .local }
+                    .onSubmit { focused = .url }
+                TextField("Server URL", text: $draft.remoteAddress, prompt: Text("Server URL"))
+                    .urlEntry()
+                    .focused($focused, equals: .url)
+            } footer: {
+                if draft.hasRemote && draft.remoteURL == nil {
+                    Text("That doesn't look like a URL.").foregroundStyle(.red)
+                } else if draft.remoteIsInsecure {
+                    Label("This address isn't encrypted. Use https://.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("Enter the URL used to access your Dockge instance.")
+                }
             }
-            ServerAddressSections(draft: draft, focused: $focused, local: .local, remote: .remote)
+
+            if draft.hasRemote {
+                Section {
+                    Toggle("Protected by Cloudflare Access", isOn: $draft.usesCloudflareAccess.animation())
+                    if draft.usesCloudflareAccess {
+                        TextField("Client ID", text: $draft.cloudflareClientID, prompt: Text("Client ID"))
+                            .plainTextEntry()
+                            .textContentType(.username)
+                        SecureField("Client Secret", text: $draft.cloudflareClientSecret, prompt: Text("Client Secret"))
+                            .plainTextEntry()
+                    }
+                } footer: {
+                    if draft.usesCloudflareAccess {
+                        Text("This token will be stored in your Keychain.")
+                    }
+                }
+            }
+
+            Section {
+                Toggle("Local IP", isOn: $usesLocalIP.animation())
+                if usesLocalIP {
+                    TextField("Local IP", text: $draft.localAddress, prompt: Text("Local IP"))
+                        .urlEntry()
+                        .focused($focused, equals: .localIP)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .ssid }
+                    TextField("Wi-Fi SSID", text: ssid, prompt: Text("Wi-Fi SSID"))
+                        .plainTextEntry()
+                        .focused($focused, equals: .ssid)
+                }
+            } footer: {
+                if usesLocalIP && draft.hasLocal && !draft.isLocalValid {
+                    Text("That doesn't look like an address. Try something like 192.168.1.10:5001.")
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Enter the local IP address of your Dockge server along with the name of your network. When you are connected to your home network, Deckhand will use your local IP address. This is optional. You can also enter your local IP in the server URL field to always use the local address.")
+                }
+            }
         } actions: {
             PrimaryActionButton(title: "Continue", action: onContinue)
-                .disabled(!draft.canSave)
+                .disabled(!draft.hasRemote || !draft.canSave)
+        }
+        .onChange(of: usesLocalIP) { _, on in
+            if !on {
+                draft.localAddress = ""
+                draft.wifiNames = []
+            }
         }
         .onAppear {
             #if DEBUG
@@ -164,66 +224,16 @@ struct ServerDetailsStep: View {
             focused = .name
         }
     }
-}
 
-/// The home and remote address sections of server setup.
-struct ServerAddressSections<Field: Hashable>: View {
-    @Bindable var draft: ServerDraft
-    var focused: FocusState<Field?>.Binding
-    let local: Field
-    let remote: Field
-
-    var body: some View {
-        Section {
-            TextField("Home Address", text: $draft.localAddress, prompt: Text("192.168.1.10:5001"))
-                .urlEntry()
-                .focused(focused, equals: local)
-                .submitLabel(.next)
-                .onSubmit { focused.wrappedValue = remote }
-        } header: {
-            Text("At Home · Optional")
-        } footer: {
-            if draft.hasLocal && !draft.isLocalValid {
-                Text("That doesn't look like an address. Try something like 192.168.1.10:5001.")
-                    .foregroundStyle(.red)
-            } else {
-                Text("Your server's IP address and port, used on your home network.")
+    /// One network name, stored as the draft's Wi-Fi rule.
+    private var ssid: Binding<String> {
+        Binding(
+            get: { draft.wifiNames.first ?? "" },
+            set: { name in
+                let trimmed = name.trimmingCharacters(in: .whitespaces)
+                draft.wifiNames = trimmed.isEmpty ? [] : [trimmed]
             }
-        }
-
-        Section {
-            TextField("Remote Address", text: $draft.remoteAddress, prompt: Text("dockge.example.com"))
-                .urlEntry()
-                .focused(focused, equals: remote)
-        } header: {
-            Text("On the Go")
-        } footer: {
-            if draft.hasRemote && draft.remoteURL == nil {
-                Text("That doesn't look like an address.").foregroundStyle(.red)
-            } else if draft.remoteIsInsecure {
-                Label("This address isn't encrypted. Use https:// so your sign-in can't be read on the way.", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-            } else {
-                Text("The domain you use to reach Dockge from anywhere, such as through a Cloudflare Tunnel.")
-            }
-        }
-
-        if draft.hasRemote {
-            Section {
-                Toggle("Protected by Cloudflare Access", isOn: $draft.usesCloudflareAccess.animation())
-                if draft.usesCloudflareAccess {
-                    TextField("Client ID", text: $draft.cloudflareClientID, prompt: Text("Client ID"))
-                        .plainTextEntry()
-                        .textContentType(.username)
-                    SecureField("Client Secret", text: $draft.cloudflareClientSecret, prompt: Text("Client Secret"))
-                        .plainTextEntry()
-                }
-            } footer: {
-                if draft.usesCloudflareAccess {
-                    Text("This token will be stored in your Keychain.")
-                }
-            }
-        }
+        )
     }
 }
 

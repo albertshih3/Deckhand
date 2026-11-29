@@ -111,7 +111,7 @@ struct PrivacyNote: View {
     var body: some View {
         VStack(spacing: 14) {
             Label {
-                Text("Deckhand connects directly to your Dockge server at the addresses you enter. Nothing passes through us. Optionally, you can sync your credentials to your other devices with iCloud Keychain.")
+                Text("Deckhand connects to your server via its local or remote address. Optionally, you can sync your credentials to your other iOS devices via iCloud Keychain.")
             } icon: {
                 Image(systemName: "person.badge.shield.checkmark.fill")
                     .foregroundStyle(.tint)

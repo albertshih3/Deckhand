@@ -300,6 +300,10 @@ Notes:
 - **Stack list.** Sections (Pinned / Running / Stopped / Not Deployed) and a status dot, instead of a status capsule.
 - **M5.** Shipped as one PR (editor + create/save/deploy). macOS uses a plain monospaced editor for now.
 
+**Planned but not built yet** — all fixed on 2026-11-29 (see §13), except M6.
+
+<details><summary>Original list</summary>
+
 **Planned but not built yet**
 - **Stop doesn't ask for confirmation** (4.3 says Down, Delete and Stop always confirm). Down and Delete do.
 - **"Partial" status** (some containers running) isn't derived; the list shows Dockge's stack status only.
@@ -310,6 +314,21 @@ Notes:
 - **"Result unknown" reconciliation.** Interrupted actions say "still running", but Activity isn't persisted, so the result isn't filled in after a relaunch.
 - **CPU/memory and per-service controls** are wired up but can only be tried against Dockge's main branch (or the demo with `-DeckhandMockVersion 1.6.0`).
 - **M6** is not started: Mac commands and editor, Watch placeholder (the target builds with a default screen), UI smoke tests (one test file, no flows), accessibility pass, app icon, README.
+
+</details>
+
+## 13. Plan gaps closed (2026-11-29)
+
+> **As built:**
+> - **Stop confirms**: from the tiles, the ⋯ menu, swipe actions and context menus, anchored to the control.
+> - **Partial status.** `ServerSession.health` reads service statuses of running stacks after each stack list (coalesced). Rows show an orange dot and "3 of 4 running"; the detail subtitle says "Partially Running". Unhealthy containers are counted too.
+> - **Status placement.** The stack's status is the navigation subtitle under its name; the tiles row has no separate status line.
+> - **Ports and health.** Services list published ports ("8080 → 80", with "Open Port" in the context menu) and a heart for healthy/unhealthy checks.
+> - **Agents.** With 2+ agents the list is sectioned by agent, and New Stack has a "Create On" picker. The mock supports agents (`-DeckhandMockAgents`).
+> - **Cloudflare Access.** `HandshakeFailure` recognises a redirect to (or landing on) `*.cloudflareaccess.com` / `/cdn-cgi/access/` and Access denials (`cf-access-*` headers), with errors that say to add a Service Auth policy.
+> - **Untested version.** A dismissible banner when the server's Dockge minor version differs from `Dockge.supportedVersion` (`Dockge.VersionSupport`).
+> - **Activity history** is saved (last 50, output trimmed) in Application Support. Actions that were interrupted, or running when Deckhand quit, are checked after reconnecting: once the compose output stops changing, the stack's status decides success, failure or "Result unknown".
+> - **Server setup** is one screen: Server Name + Server URL grouped, Cloudflare Access, and a Local IP toggle revealing Local IP and Wi-Fi SSID. (Reading the SSID needs the Wi-Fi capability; without it Deckhand checks whether the local IP answers.)
 
 ## 12. Still open
 

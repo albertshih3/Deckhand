@@ -43,6 +43,38 @@ extension StackStatus {
     }
 
     var isRunning: Bool { self == .running }
+
+    /// "Partially Running" when only some services are up.
+    func title(health: StackHealth?) -> String {
+        if isRunning, let health, health.isPartial { return String(localized: "Partially Running") }
+        return title
+    }
+
+    func color(health: StackHealth?) -> Color {
+        if isRunning, let health, health.hasProblems { return .orange }
+        return color
+    }
+}
+
+/// A published port from a compose `ports` entry: "8080:80", "127.0.0.1:8080:80/tcp", "53:53/udp".
+struct PublishedPort: Hashable {
+    let published: String
+    let target: String
+
+    init?(_ entry: String) {
+        let withoutProtocol = entry.split(separator: "/").first.map(String.init) ?? entry
+        let parts = withoutProtocol.split(separator: ":").map(String.init)
+        guard parts.count >= 2, let target = parts.last else { return nil }
+        published = parts[parts.count - 2]
+        self.target = target
+    }
+
+    var description: String { "\(published) → \(target)" }
+
+    func url(host: String) -> URL? {
+        guard Int(published) != nil else { return nil }
+        return URL(string: "http://\(host):\(published)")
+    }
 }
 
 enum StackGroup: Int, CaseIterable, Identifiable {
@@ -77,6 +109,15 @@ struct ServiceState {
         case "dead": String(localized: "Dead")
         case "": String(localized: "Not Running")
         default: raw.capitalized
+        }
+    }
+
+    /// A heart for containers with a health check.
+    var healthSymbol: String? {
+        switch raw.lowercased() {
+        case "healthy": "heart.fill"
+        case "unhealthy": "heart.slash.fill"
+        default: nil
         }
     }
 

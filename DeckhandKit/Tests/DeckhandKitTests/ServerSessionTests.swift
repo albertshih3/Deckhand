@@ -50,6 +50,42 @@ import DockgeMock
         #expect(session.capabilities.serviceActions == false)
     }
 
+    @Test func tellsPartlyRunningStacksApart() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        await server.setStoppedServices(["redis"], in: "immich")
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        let immich = StackRef.local("immich")
+        #expect(await until { session.health[immich] != nil })
+        #expect(session.health[immich] == StackHealth(running: 3, total: 4))
+        #expect(session.health[immich]?.isPartial == true)
+        #expect(session.health[.local("jellyfin")]?.isPartial == false)
+        #expect(session.health[.local("paperless")] == nil) // not running
+
+        // Restarting brings every service back.
+        try await session.withConnection { try await $0.restartStack(immich) }
+        #expect(await until { session.health[immich]?.isPartial == false })
+    }
+
+    @Test func listsStacksOnAgents() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        await server.addAgent(endpoint: "nas.local:5001", name: "NAS", stacks: [
+            .init(name: "plex", status: .running, composeYAML: "services:\n  plex:\n    image: plexinc/pms-docker\n"),
+        ])
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.stacksByAgent["nas.local:5001"]?.count == 1 && session.agents.count == 2 })
+        let plex = StackRef(agent: "nas.local:5001", name: "plex")
+        #expect(session.stacks.contains { $0.ref == plex })
+        #expect(try await session.stackDetail(plex).composeYAML.contains("plexinc"))
+
+        // Create on the agent.
+        let app = StackRef(agent: "nas.local:5001", name: "app")
+        try await session.withConnection { try await $0.saveStack(app, composeYAML: "services:\n  web:\n    image: nginx\n", composeENV: "", isNew: true) }
+        #expect(await until { session.stacksByAgent["nas.local:5001"]?.contains { $0.name == "app" } == true })
+        #expect(await server.stacks["app"] == nil) // not on the main server
+    }
+
     @Test func wrongPasswordThrowsAndStoresNothing() async throws {
         let secrets = InMemorySecretStore()
         let session = makeSession(server: .demo(), secrets: secrets)

@@ -131,8 +131,14 @@ public actor PollingTransport: DockgeTransport {
 
     private func check(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { throw DockgeError.protocolViolation("not an HTTP response") }
+        // A redirect followed to Cloudflare Access's login page answers 200 with HTML.
+        if sid == nil, let host = http.url?.host, HandshakeFailure.isAccessHost(host) {
+            throw HandshakeFailure.classify(statusCode: http.statusCode, headers: http.allHeaderFields, url: http.url)
+        }
         guard http.statusCode == 200 else {
-            throw sid == nil ? DockgeError.handshakeRejected(statusCode: http.statusCode) : DockgeError.disconnected("HTTP \(http.statusCode)")
+            throw sid == nil
+                ? HandshakeFailure.classify(statusCode: http.statusCode, headers: http.allHeaderFields, url: http.url)
+                : DockgeError.disconnected("HTTP \(http.statusCode)")
         }
     }
 

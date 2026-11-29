@@ -3,7 +3,7 @@ import Observation
 import DeckhandKit
 
 /// A compose action a user can run on a stack.
-enum StackAction: String, CaseIterable, Identifiable, Sendable {
+enum StackAction: String, CaseIterable, Identifiable, Sendable, Codable {
     case start, stop, restart, update, down, delete, deploy
 
     var id: Self { self }
@@ -97,20 +97,23 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class ActionCenter {
-    struct Key: Hashable, Sendable {
+    struct Key: Hashable, Sendable, Codable {
         var server: UUID
         var ref: StackRef
     }
 
-    enum Outcome: Hashable {
+    enum Outcome: Hashable, Codable {
         case succeeded
         case failed(String)
-        /// The connection dropped before Dockge replied; the action keeps running on the server.
+        /// The connection dropped (or Deckhand was closed) before Dockge replied; the action
+        /// keeps running on the server. Deckhand checks the result when it can reconnect.
         case interrupted
+        /// Deckhand couldn't tell how an interrupted action ended.
+        case unknown
     }
 
-    struct Activity: Identifiable, Hashable {
-        let id = UUID()
+    struct Activity: Identifiable, Hashable, Codable {
+        var id = UUID()
         let key: Key
         let serverName: String
         let action: StackAction
@@ -118,8 +121,12 @@ final class ActionCenter {
         var finishedAt: Date?
         var outcome: Outcome?
         var output = ""
-        /// Parsed from the compose output as it arrives.
+        /// Parsed from the compose output as it arrives (not saved).
         var progress = ComposeProgress()
+
+        enum CodingKeys: String, CodingKey {
+            case id, key, serverName, action, startedAt, finishedAt, outcome, output
+        }
 
         /// A short, friendly line for what's happening now ("Pulling 2 of 4 images…").
         var status: String { progress.status(for: action) }
@@ -136,6 +143,19 @@ final class ActionCenter {
     }
 
     @ObservationIgnored var hooks = Hooks()
+    @ObservationIgnored private let store: ActivityStore?
+    @ObservationIgnored private var reconciling: Set<Activity.ID> = []
+
+    /// `store` keeps the history across launches (nil for previews). Actions that were
+    /// still running when Deckhand last quit are marked interrupted until checked.
+    init(store: ActivityStore? = nil) {
+        self.store = store
+        activities = (store?.load() ?? []).map { activity in
+            var activity = activity
+            if activity.outcome == nil { activity.outcome = .interrupted }
+            return activity
+        }
+    }
 
     private(set) var activities: [Activity] = []
     /// Changes when an action finishes; drives haptics.
@@ -159,6 +179,16 @@ final class ActionCenter {
 
     func clearFinished() {
         activities.removeAll { !$0.isRunning }
+        persist()
+    }
+
+    /// Interrupted actions on `server` whose result hasn't been checked yet.
+    func needsReconciliation(server: UUID) -> Bool {
+        activities.contains { $0.key.server == server && $0.outcome == .interrupted }
+    }
+
+    private func persist() {
+        store?.save(activities)
     }
 
     /// Runs `action` on `ref`, streaming compose output into the activity log.
@@ -196,6 +226,7 @@ final class ActionCenter {
 
         let activity = Activity(key: key, serverName: session.config.name, action: action, startedAt: .now)
         activities.insert(activity, at: 0)
+        persist()
         let id = activity.id
 
         let output = session.terminal(TerminalName.compose(ref))
@@ -235,11 +266,93 @@ final class ActionCenter {
         }
         completionCount += 1
         if case .failed = outcome { lastFailure = self.activity(id: id) }
+        persist()
         if let finished = self.activity(id: id) { hooks.didFinish(finished) }
+        if outcome == .interrupted {
+            Task { await reconcile(in: session) }
+        }
         return outcome
     }
 
     func dismissFailure() { lastFailure = nil }
+
+    // MARK: Checking interrupted actions
+
+    /// Finds out how interrupted actions on `session`'s server ended: once connected, it waits
+    /// for the stack's compose output to stop changing, then compares the stack's status
+    /// with what the action should have produced.
+    func reconcile(in session: ServerSession) async {
+        let pending = activities.filter {
+            $0.key.server == session.id && $0.outcome == .interrupted && !reconciling.contains($0.id)
+        }
+        guard !pending.isEmpty else { return }
+        reconciling.formUnion(pending.map(\.id))
+        defer { reconciling.subtract(pending.map(\.id)) }
+
+        // Wait (up to 2 minutes) for a connection and a stack list.
+        let connectDeadline = ContinuousClock.now + .seconds(120)
+        while !(session.isConnected && session.lastUpdated != nil && !session.isShowingSnapshot) {
+            guard ContinuousClock.now < connectDeadline else { return }
+            try? await Task.sleep(for: .seconds(1))
+        }
+
+        for activity in pending {
+            let ref = activity.key.ref
+            var lastBuffer: String?
+            var stableSince = ContinuousClock.now
+            let deadline = ContinuousClock.now + .seconds(600)
+            // Output that hasn't changed for 8 seconds means compose is done.
+            while ContinuousClock.now < deadline {
+                let buffer = try? await session.withConnection {
+                    try await $0.terminalBuffer(TerminalName.compose(ref), agent: ref.agent)
+                }
+                if buffer != lastBuffer {
+                    lastBuffer = buffer
+                    stableSince = ContinuousClock.now
+                } else if ContinuousClock.now - stableSince >= .seconds(8) {
+                    break
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            try? await session.refresh()
+            try? await Task.sleep(for: .milliseconds(500))
+
+            var screen = ANSIScreen(maxLines: 2_000)
+            if let lastBuffer { screen.feed(lastBuffer) }
+            let output = screen.text
+            let status = session.stacks.first { $0.ref == ref }?.status
+            let outcome = Self.judge(activity.action, status: status, output: output)
+            update(activity.id) {
+                if output.count > $0.output.count { $0.output = output }
+                $0.outcome = outcome
+                $0.finishedAt = $0.finishedAt ?? .now
+            }
+            persist()
+            if let finished = self.activity(id: activity.id) { hooks.didFinish(finished) }
+        }
+    }
+
+    /// The likely outcome of an action from the stack's status afterwards and its output.
+    nonisolated static func judge(_ action: StackAction, status: StackStatus?, output: String) -> Outcome {
+        let lowered = output.lowercased()
+        if lowered.contains("error response from daemon") || lowered.contains("error:") {
+            let line = output.split(separator: "\n").last { $0.lowercased().contains("error") }
+            return .failed(line.map { String($0).trimmingCharacters(in: .whitespaces) } ?? String(localized: "The action reported an error."))
+        }
+        switch action {
+        case .delete:
+            return status == nil ? .succeeded : .unknown
+        case .start, .restart, .deploy:
+            return status == .running ? .succeeded : .unknown
+        case .stop:
+            return status == .exited || status == .createdStack ? .succeeded : .unknown
+        case .down:
+            return status == .createdFile ? .succeeded : .unknown
+        case .update:
+            // Update only pulls when the stack is stopped, so either state is fine.
+            return status == .running || status == .exited ? .succeeded : .unknown
+        }
+    }
 
     private func update(_ id: Activity.ID, _ change: (inout Activity) -> Void) {
         guard let index = activities.firstIndex(where: { $0.id == id }) else { return }

@@ -12,6 +12,7 @@ struct StackListView: View {
     @State private var showSignIn = false
     @State private var showAddServer = false
     @State private var pendingDown: StackRef?
+    @State private var pendingStop: StackRef?
     @State private var showNewStack = false
 
     var body: some View {
@@ -21,15 +22,23 @@ struct StackListView: View {
             }
             StatusBanner(session: session) { showSignIn = true }
 
-            let groups = groupedStacks
             if !pinned.isEmpty {
                 Section("Pinned") {
                     ForEach(pinned) { row(for: $0, showsStatus: true) }
                 }
             }
-            ForEach(groups, id: \.group) { entry in
-                Section(entry.group.title) {
-                    ForEach(entry.stacks) { row(for: $0) }
+            if showsAgentSections {
+                // With remote agents, group by where stacks run; status shows on each row.
+                ForEach(agentSections, id: \.endpoint) { entry in
+                    Section(entry.name) {
+                        ForEach(entry.stacks) { row(for: $0, showsStatus: true) }
+                    }
+                }
+            } else {
+                ForEach(groupedStacks, id: \.group) { entry in
+                    Section(entry.group.title) {
+                        ForEach(entry.stacks) { row(for: $0) }
+                    }
                 }
             }
         }
@@ -76,8 +85,9 @@ struct StackListView: View {
             StackRow(
                 name: stack.name,
                 status: stack.status,
+                health: session.health[stack.ref],
                 isManaged: stack.isManagedByDockge,
-                agentName: agentName(stack.agent),
+                agentName: showsAgentSections ? nil : agentName(stack.agent),
                 runningAction: running,
                 runningStatus: activity?.status,
                 isPinned: isPinned,
@@ -86,7 +96,7 @@ struct StackListView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if stack.status.isRunning {
-                Button { run(.stop, stack.ref) } label: { Label("Stop", systemImage: "stop.fill") }
+                Button { pendingStop = stack.ref } label: { Label("Stop", systemImage: "stop.fill") }
                     .tint(.red)
                 Button { run(.restart, stack.ref) } label: { Label("Restart", systemImage: "arrow.clockwise") }
                     .tint(.orange)
@@ -113,10 +123,18 @@ struct StackListView: View {
         } message: {
             Text("The stack's files are kept, so you can deploy it again later.")
         }
+        .confirmationDialog(
+            "Stop \(stack.name)?",
+            isPresented: Binding(get: { pendingStop == stack.ref }, set: { if !$0 { pendingStop = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Stop", role: .destructive) { run(.stop, stack.ref) }
+        }
         .contextMenu {
             StackActionMenu(status: stack.status, isPinned: isPinned, disabled: running != nil || !session.isConnected) { action in
                 switch action {
                 case .down: pendingDown = stack.ref
+                case .stop: pendingStop = stack.ref
                 default: run(action, stack.ref)
                 }
             } onTogglePin: {
@@ -146,6 +164,19 @@ struct StackListView: View {
         return StackGroup.allCases.compactMap { group in
             guard let stacks = byGroup[group], !stacks.isEmpty else { return nil }
             return (group, stacks)
+        }
+    }
+
+    private var showsAgentSections: Bool { session.agents.count > 1 }
+
+    /// Unpinned stacks per agent, the connected server first.
+    private var agentSections: [(endpoint: String, name: String, stacks: [StackSummary])] {
+        let unpinned = filtered.filter { !favorites.isPinned($0.ref, server: session.id) }
+        let byAgent = Dictionary(grouping: unpinned, by: \.agent)
+        return session.agents.compactMap { agent in
+            guard let stacks = byAgent[agent.endpoint], !stacks.isEmpty else { return nil }
+            let name = agent.endpoint.isEmpty ? session.config.name : ((agent.name ?? "").isEmpty ? agent.endpoint : agent.name ?? agent.endpoint)
+            return (agent.endpoint, name, stacks)
         }
     }
 
@@ -231,6 +262,7 @@ struct StackActionMenu: View {
 struct StackRow: View {
     let name: String
     let status: StackStatus
+    var health: StackHealth? = nil
     let isManaged: Bool
     let agentName: String?
     let runningAction: StackAction?
@@ -247,7 +279,7 @@ struct StackRow: View {
                     .controlSize(.small)
                     .frame(width: 16)
             } else {
-                StatusDot(color: status.color, label: status.title)
+                StatusDot(color: status.color(health: health), label: status.title(health: health))
                     .frame(width: 16)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -276,7 +308,14 @@ struct StackRow: View {
     private var subtitle: String? {
         if let runningAction { return runningStatus ?? runningAction.progressTitle }
         var parts: [String] = []
-        if showsStatus { parts.append(status.title) }
+        if let health, status.isRunning, health.isPartial {
+            parts.append(String(localized: "\(health.running) of \(health.total) running"))
+        } else if showsStatus {
+            parts.append(status.title)
+        }
+        if let health, status.isRunning, health.unhealthy > 0 {
+            parts.append(String(localized: "\(health.unhealthy) unhealthy"))
+        }
         if let agentName { parts.append(agentName) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -319,8 +358,54 @@ private struct StatusBanner: View {
                 }
                 Button("Try Again") { session.reconnect() }
             }
+        case .connected:
+            VersionBanner(session: session)
         default:
             EmptyView()
+        }
+    }
+}
+
+/// Shown once per server and version when Dockge isn't the version Deckhand is tested with.
+private struct VersionBanner: View {
+    let session: ServerSession
+    @AppStorage("deckhand.dismissedVersionWarnings") private var dismissed = ""
+
+    var body: some View {
+        if let message, !dismissed.split(separator: ",").contains(Substring(key)) {
+            Section {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Untested Dockge Version")
+                            .font(.subheadline.weight(.semibold))
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Dismiss", systemImage: "xmark") {
+                        withAnimation { dismissed += (dismissed.isEmpty ? "" : ",") + key }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private var key: String { "\(session.id.uuidString):\(session.serverInfo?.version ?? "")" }
+
+    private var message: String? {
+        switch Dockge.VersionSupport(version: session.serverInfo?.version) {
+        case .newer(let version), .older(let version):
+            String(localized: "Deckhand supports Dockge \(Dockge.supportedVersion). This server runs \(version).")
+        case .supported, .unknown:
+            nil
         }
     }
 }

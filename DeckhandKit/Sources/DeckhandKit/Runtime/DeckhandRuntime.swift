@@ -25,6 +25,22 @@ public enum DeckhandRuntime {
         return arguments[index + 1]
     }
 
+    /// Launch with `-DeckhandMockAgents` to add a remote Dockge agent to the demo.
+    public static var mockHasAgents: Bool { ProcessInfo.processInfo.arguments.contains("-DeckhandMockAgents") }
+
+    public static func makeDemoServer() -> MockDockge {
+        let server = MockDockge.demo(version: mockVersion)
+        if mockHasAgents {
+            Task {
+                await server.addAgent(endpoint: "nas.local:5001", name: "NAS", stacks: [
+                    .init(name: "plex", status: .running, composeYAML: "services:\n  plex:\n    image: plexinc/pms-docker:latest\n    ports:\n      - \"32400:32400\"\n"),
+                    .init(name: "backups", status: .exited, composeYAML: "services:\n  restic:\n    image: restic/restic:latest\n"),
+                ])
+            }
+        }
+        return server
+    }
+
     /// The demo server shown in mock mode.
     public static let mockServer = ServerConfig(
         id: UUID(uuidString: "00000000-0000-4000-8000-00000000D0C6")!,
@@ -37,12 +53,12 @@ public enum DeckhandRuntime {
 
     /// Dependencies backed by a fresh demo server (previews, and servers added while in mock mode).
     public static func demoDependencies(secrets: any SecretStore = InMemorySecretStore()) -> ServerSession.Dependencies {
-        .mock(.demo(version: mockVersion), secrets: secrets)
+        .mock(makeDemoServer(), secrets: secrets)
     }
 
     /// A session for `mockServer` backed by `MockDockge.demo()` (log in with demo / demo).
     @MainActor
-    public static func makeMockSession(loggedIn: Bool = !mockStartsLoggedOut, server: MockDockge = .demo(version: mockVersion)) -> ServerSession {
+    public static func makeMockSession(loggedIn: Bool = !mockStartsLoggedOut, server: MockDockge = makeDemoServer()) -> ServerSession {
         let secrets = InMemorySecretStore()
         if loggedIn {
             try? secrets.set(MockDockge.demoToken, for: .dockgeToken(server: mockServer.id))
