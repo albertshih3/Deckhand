@@ -368,6 +368,13 @@ Notes:
 > - Turning iCloud Keychain sync off re-saves items as device-only, which deletes the synced copies on the user's other devices (they'll ask to sign in again). That's inherent to iCloud Keychain.
 > - Keychain items survive an app reinstall. Wiping "orphans" on first launch could delete synced credentials still in use by other devices, so it isn't done.
 > - `PollingTransport` (Linux only: CI and the future companion) has no redirect guard. corelibs' delegate API differs, and no secrets are used there today.
+## 16. Overview tiles (2026-11-29)
+
+> **As built:**
+> - The top of the stack list has glass tiles in the style of Reminders' smart lists: **Running**, **Stopped** and **Not Deployed** always, plus **Partially Running** and **In Progress** (stacks with a running action) when any exist. Each tile shows a symbol, a count (`numericText`) and the existing status title. Partially running stacks count only as partial, so the tiles add up.
+> - Tapping a tile filters the list to it (pinned and agent sections included); tapping it again clears the filter. The selected tile fills with its colour. Tiles hide while searching.
+> - Tiles sit in a section header, like the stack detail's action tiles, so the list's rounded rows don't clip the glass. The grid is adaptive (`@ScaledMetric` minimum width), so it's two columns on iPhone and the iPad/Mac sidebar, and wider where there's room. VoiceOver reads each tile as one button with its count and a selected trait.
+> - No new copy: the titles reuse the list's section titles, "Partially Running" and "In Progress". `OverviewFilter` is unit-tested (DeckhandTests). Debug hook: `-DeckhandOverviewFilter running|partial|stopped|notDeployed|inProgress`.
 
 ## 12. Still open
 
