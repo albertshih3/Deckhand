@@ -14,6 +14,7 @@ struct StackListView: View {
     @State private var pendingDown: StackRef?
     @State private var pendingStop: StackRef?
     @State private var showNewStack = false
+    @State private var overviewFilter: OverviewFilter?
     @FocusState private var isSearchFocused: Bool
     @Environment(SearchCommandRelay.self) private var searchRelay: SearchCommandRelay?
     @Environment(\.openWindow) private var openWindow
@@ -25,6 +26,17 @@ struct StackListView: View {
                 DemoBanner()
             }
             StatusBanner(session: session) { showSignIn = true }
+
+            if showsOverview {
+                // In a section header, like the stack detail's tiles: rows would clip the glass.
+                Section {
+                } header: {
+                    OverviewTiles(counts: overviewCounts, selection: $overviewFilter)
+                        .textCase(nil)
+                        .foregroundStyle(.primary)
+                        .padding(.bottom, 4)
+                }
+            }
 
             if !pinned.isEmpty {
                 Section("Pinned") {
@@ -72,6 +84,11 @@ struct StackListView: View {
         }
         #if DEBUG
         .task {
+            // Screenshot hook: -DeckhandOverviewFilter running|partial|stopped|notDeployed|inProgress
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "-DeckhandOverviewFilter"), index + 1 < arguments.count {
+                overviewFilter = OverviewFilter(rawValue: arguments[index + 1])
+            }
             // Screenshot hook: -DeckhandNewStack
             if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("-DeckhandNewStack") }) {
                 try? await Task.sleep(for: .seconds(1.5))
@@ -162,8 +179,23 @@ struct StackListView: View {
     // MARK: Data
 
     private var filtered: [StackSummary] {
-        guard !query.isEmpty else { return session.stacks }
-        return session.stacks.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        var stacks = session.stacks
+        if let overviewFilter, showsOverview { stacks = stacks.filter { matches(overviewFilter, $0) } }
+        guard !query.isEmpty else { return stacks }
+        return stacks.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    /// The overview tiles show while browsing, not while searching.
+    private var showsOverview: Bool { query.isEmpty && !session.stacks.isEmpty }
+
+    private func matches(_ filter: OverviewFilter, _ stack: StackSummary) -> Bool {
+        filter.matches(stack, health: session.health[stack.ref], isBusy: actions.runningAction(for: stack.ref, server: session.id) != nil)
+    }
+
+    private var overviewCounts: [OverviewFilter: Int] {
+        Dictionary(uniqueKeysWithValues: OverviewFilter.allCases.map { filter in
+            (filter, session.stacks.count { matches(filter, $0) })
+        })
     }
 
     private var pinned: [StackSummary] {

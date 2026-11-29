@@ -345,6 +345,14 @@ Notes:
 > - The demo server can simulate this with `-DeckhandMockSlow` (3 s for the stack list and each `getStack`).
 > - **Follow-up (on device the detail still needed pull to refresh).** The first load is now self-healing: while the screen is empty, it starts a load right away and again after 3, 6, 9 and then every 10 s, each one detached from the view's task. The first answer wins. Before, a reply that never came held the spinner until the 20 s request timeout, and a cancelled load was dropped silently. The screen shows as soon as `getStack` answers; container statuses (`docker compose ps`) fill in when they arrive. Loads are logged (`os.Logger`, subsystem `net.hackfoundry.Deckhand`, category `StackDetail`) with timings. `-DeckhandMockDropStackReply` drops the first `getStack` reply, and `StackDetailLoadingTests` (UI tests) cover both cases.
 
+## 16. Overview tiles (2026-11-29)
+
+> **As built:**
+> - The top of the stack list has glass tiles in the style of Reminders' smart lists: **Running**, **Stopped** and **Not Deployed** always, plus **Partially Running** and **In Progress** (stacks with a running action) when any exist. Each tile shows a symbol, a count (`numericText`) and the existing status title. Partially running stacks count only as partial, so the tiles add up.
+> - Tapping a tile filters the list to it (pinned and agent sections included); tapping it again clears the filter. The selected tile fills with its colour. Tiles hide while searching.
+> - Tiles sit in a section header, like the stack detail's action tiles, so the list's rounded rows don't clip the glass. The grid is adaptive (`@ScaledMetric` minimum width), so it's two columns on iPhone and the iPad/Mac sidebar, and wider where there's room. VoiceOver reads each tile as one button with its count and a selected trait.
+> - No new copy: the titles reuse the list's section titles, "Partially Running" and "In Progress". `OverviewFilter` is unit-tested (DeckhandTests). Debug hook: `-DeckhandOverviewFilter running|partial|stopped|notDeployed|inProgress`.
+
 ## 12. Still open
 
 - Telemetry / crash reporting: none in v1; revisit before a public release.

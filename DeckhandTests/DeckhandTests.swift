@@ -16,6 +16,30 @@ struct DeckhandTests {
     }
 }
 
+@Suite struct OverviewFilterTests {
+    func stack(_ name: String, _ status: StackStatus) -> StackSummary {
+        StackSummary(name: name, status: status, isManagedByDockge: true, agent: "")
+    }
+
+    @Test func partialStacksCountOnlyAsPartial() {
+        let web = stack("web", .running)
+        let partial = StackHealth(running: 1, total: 2)
+        #expect(OverviewFilter.running.matches(web, health: nil, isBusy: false))
+        #expect(OverviewFilter.running.matches(web, health: StackHealth(running: 2, total: 2), isBusy: false))
+        #expect(!OverviewFilter.running.matches(web, health: partial, isBusy: false))
+        #expect(OverviewFilter.partial.matches(web, health: partial, isBusy: false))
+    }
+
+    @Test func groupsFollowTheListSections() {
+        #expect(OverviewFilter.stopped.matches(stack("a", .exited), health: nil, isBusy: false))
+        #expect(OverviewFilter.stopped.matches(stack("a", .createdStack), health: nil, isBusy: false))
+        #expect(OverviewFilter.notDeployed.matches(stack("a", .createdFile), health: nil, isBusy: false))
+        #expect(!OverviewFilter.notDeployed.matches(stack("a", .unknown), health: nil, isBusy: false))
+        #expect(OverviewFilter.inProgress.matches(stack("a", .exited), health: nil, isBusy: true))
+        #expect(!OverviewFilter.inProgress.matches(stack("a", .exited), health: nil, isBusy: false))
+    }
+}
+
 @Suite struct ReconcileTests {
     @Test func judgesFromStatusAndOutput() {
         #expect(ActionCenter.judge(.stop, status: .exited, output: "") == .succeeded)
