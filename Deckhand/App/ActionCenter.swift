@@ -30,6 +30,18 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// "Updating immich", for rows and the system's background-task title.
+    func inProgressTitle(for stack: String) -> String {
+        switch self {
+        case .start: String(localized: "Starting \(stack)")
+        case .stop: String(localized: "Stopping \(stack)")
+        case .restart: String(localized: "Restarting \(stack)")
+        case .update: String(localized: "Updating \(stack)")
+        case .down: String(localized: "Removing containers for \(stack)")
+        case .delete: String(localized: "Deleting \(stack)")
+        }
+    }
+
     func summary(for stack: String) -> String {
         switch self {
         case .start: String(localized: "Started \(stack)")
@@ -64,6 +76,15 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
     }
 
     var isDestructive: Bool { self == .down || self == .delete }
+
+    /// How the action's compose steps are weighted in its progress. Dockge's update pulls,
+    /// then runs `up` only if the stack is running.
+    func progressPlan(isRunning: Bool) -> ComposeProgress.Plan {
+        switch self {
+        case .update: isRunning ? .pullThenApply : .pull
+        default: .apply
+        }
+    }
 }
 
 /// Runs stack actions and keeps a history for the Activity tab.
@@ -91,6 +112,11 @@ final class ActionCenter {
         var finishedAt: Date?
         var outcome: Outcome?
         var output = ""
+        /// Parsed from the compose output as it arrives.
+        var progress = ComposeProgress()
+
+        /// A short, friendly line for what's happening now ("Pulling 2 of 4 images…").
+        var status: String { progress.status(for: action) }
 
         var isRunning: Bool { outcome == nil }
         var title: String { action.summary(for: key.ref.name) }
@@ -99,7 +125,7 @@ final class ActionCenter {
     /// Lifecycle callbacks (background continuation, notifications), wired by `AppModel`.
     struct Hooks {
         var willStart: @MainActor (Activity) async -> Void = { _ in }
-        var progress: @MainActor (Activity.ID, _ fraction: Double, _ latestLine: String?) -> Void = { _, _, _ in }
+        var progress: @MainActor (Activity.ID, _ fraction: Double, _ status: String) -> Void = { _, _, _ in }
         var didFinish: @MainActor (Activity) -> Void = { _ in }
     }
 
@@ -114,7 +140,11 @@ final class ActionCenter {
     var finished: [Activity] { activities.filter { !$0.isRunning } }
 
     func runningAction(for ref: StackRef, server: UUID) -> StackAction? {
-        activities.first { $0.isRunning && $0.key == Key(server: server, ref: ref) }?.action
+        runningActivity(for: ref, server: server)?.action
+    }
+
+    func runningActivity(for ref: StackRef, server: UUID) -> Activity? {
+        activities.first { $0.isRunning && $0.key == Key(server: server, ref: ref) }
     }
 
     func activity(id: Activity.ID) -> Activity? {
@@ -136,19 +166,20 @@ final class ActionCenter {
         let id = activity.id
 
         let output = session.terminal(TerminalName.compose(ref))
+        let plan = action.progressPlan(isRunning: session.stacks.first { $0.ref == ref }?.status == .running)
         await hooks.willStart(activity)
         let collector = Task { [weak self] in
-            var screen = ANSIScreen(maxLines: 2_000)
-            var chunks = 0
+            var tracker = ComposeProgressTracker(plan: plan)
             for await event in output {
                 guard case .output(let text) = event else { continue }
-                screen.feed(text)
-                chunks += 1
-                self?.update(id) { $0.output = screen.text }
-                // Compose doesn't report totals; approach 95% as output arrives.
-                let fraction = min(0.95, 1 - pow(0.85, Double(chunks)))
-                let latest = screen.lines.last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                self?.hooks.progress(id, fraction, latest?.trimmingCharacters(in: .whitespaces))
+                tracker.feed(text)
+                self?.update(id) {
+                    $0.output = tracker.text
+                    $0.progress = tracker.progress
+                }
+                if let status = self?.activity(id: id)?.status {
+                    self?.hooks.progress(id, tracker.progress.fraction, status)
+                }
             }
         }
         defer { collector.cancel() }

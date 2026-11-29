@@ -36,6 +36,17 @@ struct MainTabView: View {
                 selection = ["activity": .activity, "settings": .settings, "search": .search][arguments[index + 1]] ?? .stacks
             }
         }
+        .task {
+            // Screenshot hook: -DeckhandAutoAction update:immich (works from any tab)
+            let arguments = ProcessInfo.processInfo.arguments
+            guard let index = arguments.firstIndex(of: "-DeckhandAutoAction"), index + 1 < arguments.count,
+                  case let parts = arguments[index + 1].split(separator: ":"), parts.count == 2,
+                  let action = StackAction(rawValue: String(parts[0])) else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if let session = model.activeSession {
+                await actions.perform(action, on: .local(String(parts[1])), in: session)
+            }
+        }
         #endif
         .minimizesTabBarOnScroll()
         .onChange(of: model.openActivityRequest) { _, request in

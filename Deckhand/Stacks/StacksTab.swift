@@ -33,17 +33,6 @@ struct StacksTab: View {
             try? await Task.sleep(for: .seconds(1))
             selection = .local(arguments[index + 1])
         }
-        .task {
-            // Screenshot hook: -DeckhandAutoAction update:immich
-            let arguments = ProcessInfo.processInfo.arguments
-            guard let index = arguments.firstIndex(of: "-DeckhandAutoAction"), index + 1 < arguments.count,
-                  case let parts = arguments[index + 1].split(separator: ":"), parts.count == 2,
-                  let action = StackAction(rawValue: String(parts[0])) else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if let session = model.activeSession {
-                await model.actions.perform(action, on: .local(String(parts[1])), in: session)
-            }
-        }
         #endif
     }
 }

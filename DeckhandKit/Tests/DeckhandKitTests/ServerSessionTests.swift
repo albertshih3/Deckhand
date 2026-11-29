@@ -144,7 +144,7 @@ import DockgeMock
         try await session.withConnection { try await $0.startStack(ref) }
 
         let events = await collected.value
-        #expect(events.contains(.output("$ docker compose up\r\n")))
+        #expect(events.contains(.output("$ docker compose up -d --remove-orphans\r\n")))
         #expect(events.last == .exit(code: 0))
         #expect(await until { session.stacks.first { $0.name == "paperless" }?.status == .running })
     }

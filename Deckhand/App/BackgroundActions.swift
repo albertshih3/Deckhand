@@ -16,6 +16,8 @@ final class BackgroundActionKeeper {
     #if os(iOS)
     private var tasks: [UUID: BGContinuedProcessingTask] = [:]
     private var progress: [UUID: Double] = [:]
+    private var subtitles: [UUID: String] = [:]
+    private var shownSubtitles: [UUID: String] = [:]
     private var registered: Set<String> = []
     /// Fallback when a continued-processing task can't be submitted: ~30 s of background time.
     private var fallbacks: [UUID: UIBackgroundTaskIdentifier] = [:]
@@ -56,21 +58,21 @@ final class BackgroundActionKeeper {
         #endif
     }
 
-    /// `fraction` in 0...1; `detail` replaces the subtitle (e.g. the latest output line).
-    func update(activity id: UUID, fraction: Double, detail: String?) {
+    /// `fraction` in 0...1; `status` replaces the subtitle (a short status such as "Pulling 2 of 4 images…").
+    func update(activity id: UUID, fraction: Double, status: String) {
         #if os(iOS)
-        guard let task = tasks[id] else {
-            progress[id] = fraction
-            return
-        }
-        task.progress.completedUnitCount = Int64(min(1, max(0, fraction)) * 100)
-        if let detail, !detail.isEmpty { task.updateTitle(task.title, subtitle: detail) }
+        progress[id] = fraction
+        subtitles[id] = status
+        guard let task = tasks[id] else { return }
+        apply(to: task, id: id)
         #endif
     }
 
     func finish(activity id: UUID, success: Bool) {
         #if os(iOS)
         progress[id] = nil
+        subtitles[id] = nil
+        shownSubtitles[id] = nil
         endFallback(id)
         guard let task = tasks.removeValue(forKey: id) else { return }
         task.progress.completedUnitCount = task.progress.totalUnitCount
@@ -84,9 +86,20 @@ final class BackgroundActionKeeper {
         UIApplication.shared.endBackgroundTask(identifier)
     }
 
+    /// Pushes the latest progress and status to the system UI; the subtitle only when it changed.
+    private func apply(to task: BGContinuedProcessingTask, id: UUID) {
+        // Never report 100% before the action has actually finished.
+        let fraction = min(0.99, max(0.01, progress[id] ?? 0.01))
+        task.progress.completedUnitCount = Int64(fraction * 1_000)
+        if let subtitle = subtitles[id], !subtitle.isEmpty, shownSubtitles[id] != subtitle {
+            shownSubtitles[id] = subtitle
+            task.updateTitle(task.title, subtitle: subtitle)
+        }
+    }
+
     private func attach(_ task: BGContinuedProcessingTask, to id: UUID) {
-        task.progress.totalUnitCount = 100
-        task.progress.completedUnitCount = Int64((progress[id] ?? 0.02) * 100)
+        task.progress.totalUnitCount = 1_000
+        apply(to: task, id: id)
         log.info("Continued-processing task started for \(id.uuidString, privacy: .public)")
         task.expirationHandler = { [weak self] in
             MainActor.assumeIsolated {

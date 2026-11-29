@@ -59,7 +59,8 @@ struct StackListView: View {
     // MARK: Rows
 
     private func row(for stack: StackSummary, showsStatus: Bool = false) -> some View {
-        let running = actions.runningAction(for: stack.ref, server: session.id)
+        let activity = actions.runningActivity(for: stack.ref, server: session.id)
+        let running = activity?.action
         let isPinned = favorites.isPinned(stack.ref, server: session.id)
         return NavigationLink(value: stack.ref) {
             StackRow(
@@ -68,6 +69,7 @@ struct StackListView: View {
                 isManaged: stack.isManagedByDockge,
                 agentName: agentName(stack.agent),
                 runningAction: running,
+                runningStatus: activity?.status,
                 isPinned: isPinned,
                 showsStatus: showsStatus
             )
@@ -206,6 +208,8 @@ struct StackRow: View {
     let isManaged: Bool
     let agentName: String?
     let runningAction: StackAction?
+    /// Short progress text for the running action ("Pulling 2 of 4 images…").
+    var runningStatus: String?
     let isPinned: Bool
     /// Show the status as text (pinned/search rows aren't grouped by status).
     var showsStatus = false
@@ -226,6 +230,7 @@ struct StackRow: View {
                 if let subtitle {
                     Text(subtitle)
                         .font(.subheadline)
+                        .lineLimit(1)
                         .foregroundStyle(runningAction != nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         .contentTransition(.opacity)
                 }
@@ -242,7 +247,7 @@ struct StackRow: View {
     }
 
     private var subtitle: String? {
-        if let runningAction { return runningAction.progressTitle }
+        if let runningAction { return runningStatus ?? runningAction.progressTitle }
         var parts: [String] = []
         if showsStatus { parts.append(status.title) }
         if let agentName { parts.append(agentName) }

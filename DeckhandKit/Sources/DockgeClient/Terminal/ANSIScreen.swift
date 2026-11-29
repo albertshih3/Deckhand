@@ -30,6 +30,9 @@ public struct ANSIScreen: Sendable {
 
     public var text: String { lines.joined(separator: "\n") }
 
+    /// The line being written (an index into `lines`), and whether it has text before the cursor.
+    public var cursorLine: (index: Int, isPartial: Bool) { (row, col > 0) }
+
     public mutating func feed(_ chunk: String) {
         let input = pending + Array(chunk.unicodeScalars)
         pending = []
