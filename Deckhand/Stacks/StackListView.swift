@@ -64,17 +64,6 @@ struct StackListView: View {
             }
         }
         #endif
-        .confirmationDialog(
-            "Stop and remove the containers for \(pendingDown?.name ?? "")?",
-            isPresented: Binding(get: { pendingDown != nil }, set: { if !$0 { pendingDown = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Stop and Remove", role: .destructive) {
-                if let ref = pendingDown { run(.down, ref) }
-            }
-        } message: {
-            Text("The stack's files are kept, so you can deploy it again later.")
-        }
     }
 
     // MARK: Rows
@@ -113,6 +102,16 @@ struct StackListView: View {
                 Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
             }
             .tint(.yellow)
+        }
+        // Anchored to the row, so the dialog points at the stack it's about.
+        .confirmationDialog(
+            "Stop and remove the containers for \(stack.name)?",
+            isPresented: Binding(get: { pendingDown == stack.ref }, set: { if !$0 { pendingDown = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Stop and Remove", role: .destructive) { run(.down, stack.ref) }
+        } message: {
+            Text("The stack's files are kept, so you can deploy it again later.")
         }
         .contextMenu {
             StackActionMenu(status: stack.status, isPinned: isPinned, disabled: running != nil || !session.isConnected) { action in
@@ -259,7 +258,8 @@ struct StackRow: View {
                         .font(.subheadline)
                         .lineLimit(1)
                         .foregroundStyle(runningAction != nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .contentTransition(.opacity)
+                        .contentTransition(.numericText())
+                        .animation(.smooth(duration: 0.4), value: subtitle)
                 }
             }
             Spacer(minLength: 0)

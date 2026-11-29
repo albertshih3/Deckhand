@@ -63,7 +63,8 @@ final class AppModel {
                 container = (try? DeckhandStorage.makeContainer(iCloudSync: false))
                     ?? (try! DeckhandStorage.makeContainer(iCloudSync: false, inMemory: true))
             }
-            secrets = KeychainSecretStore(synchronizable: preferences.iCloudSync && AppCapabilities.iCloudSync)
+            // iCloud Keychain needs no extra capability; it follows the user's choice, read on every write.
+            secrets = KeychainSecretStore(synchronizable: preferences.iCloudSync, synchronizableProvider: { DeckhandPreferences().iCloudSync })
             network = NetworkMonitor()
         case .mock, .preview:
             container = try! DeckhandStorage.makeContainer(iCloudSync: false, inMemory: true)
@@ -249,10 +250,14 @@ final class AppModel {
 
     // MARK: iCloud
 
+    /// Bumped when the sync setting changes, so views reading `iCloudSync` update.
+    private var iCloudSyncChanged = 0
+
     var iCloudSync: Bool {
-        get { DeckhandPreferences().iCloudSync }
+        get { _ = iCloudSyncChanged; return DeckhandPreferences().iCloudSync }
         set {
             DeckhandPreferences().iCloudSync = newValue
+            iCloudSyncChanged += 1
             guard mode == .live else { return }
             let keys = servers.flatMap(SecretKey.all(for:))
             try? KeychainSecretStore.resave(keys, synchronizable: newValue)

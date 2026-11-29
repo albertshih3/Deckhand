@@ -76,7 +76,7 @@ struct StackEditorView: View {
         .navigationSubtitle(isNew ? ref.name : (isDirty ? String(localized: "Edited") : ""))
         .inlineNavigationTitle()
         .toolbar { toolbar }
-        .interactiveDismissDisabled(isDirty || isSaving)
+        .modifier(DiscardOnSwipe(isDirty: isDirty, isSaving: isSaving, isNew: isNew, name: ref.name, onDiscard: onCancel))
         .disabled(isSaving)
         #if DEBUG
         .onAppear {
@@ -199,6 +199,34 @@ struct StackEditorView: View {
             Task { await actions.deploy(ref, composeYAML: compose, composeENV: env, isNew: false, in: session) }
         }
         onSaved()
+    }
+}
+
+/// Swiping the sheet down with unsaved changes asks before discarding them (iOS 27's
+/// dismissal confirmation). Earlier systems block the swipe; Cancel still asks.
+private struct DiscardOnSwipe: ViewModifier {
+    let isDirty: Bool
+    let isSaving: Bool
+    let isNew: Bool
+    let name: String
+    let onDiscard: () -> Void
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 27, *) {
+            content
+                .interactiveDismissDisabled(isSaving)
+                .dismissalConfirmationDialog(isNew ? "Discard this new stack?" : "Discard your changes to \(name)?",
+                                             shouldPresent: isDirty && !isSaving) {
+                    Button("Discard Changes", role: .destructive, action: onDiscard)
+                    Button("Keep Editing", role: .cancel) {}
+                }
+        } else {
+            content.interactiveDismissDisabled(isDirty || isSaving)
+        }
+        #else
+        content.interactiveDismissDisabled(isDirty || isSaving)
+        #endif
     }
 }
 

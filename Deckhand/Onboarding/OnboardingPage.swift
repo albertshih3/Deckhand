@@ -5,9 +5,18 @@ import SwiftUI
 struct OnboardingPage<Content: View, Actions: View>: View {
     let symbol: String
     let title: LocalizedStringKey
-    let subtitle: LocalizedStringKey
+    var subtitle: LocalizedStringKey?
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
+
+    init(symbol: String, title: LocalizedStringKey, subtitle: LocalizedStringKey? = nil,
+         @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) {
+        self.symbol = symbol
+        self.title = title
+        self.subtitle = subtitle
+        self.content = content()
+        self.actions = actions()
+    }
 
     var body: some View {
         Form {
@@ -21,11 +30,13 @@ struct OnboardingPage<Content: View, Actions: View>: View {
                     Text(title)
                         .font(.title.bold())
                         .multilineTextAlignment(.center)
-                    Text(subtitle)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)

@@ -66,11 +66,15 @@ public struct KeychainSecretStore: SecretStore {
     public var service: String
     public var synchronizable: Bool
     public var accessGroup: String?
+    /// When set, decides `synchronizable` at each write (so a settings toggle applies at once).
+    public var synchronizableProvider: (@Sendable () -> Bool)?
 
-    public init(service: String = "net.hackfoundry.Deckhand", synchronizable: Bool, accessGroup: String? = nil) {
+    public init(service: String = "net.hackfoundry.Deckhand", synchronizable: Bool, accessGroup: String? = nil,
+                synchronizableProvider: (@Sendable () -> Bool)? = nil) {
         self.service = service
         self.synchronizable = synchronizable
         self.accessGroup = accessGroup
+        self.synchronizableProvider = synchronizableProvider
     }
 
     private func baseQuery(_ key: SecretKey) -> [String: Any] {
@@ -109,6 +113,7 @@ public struct KeychainSecretStore: SecretStore {
         guard deleted == errSecSuccess || deleted == errSecItemNotFound else { throw KeychainError(status: deleted) }
         guard let value else { return }
 
+        let synchronizable = synchronizableProvider?() ?? synchronizable
         var addQuery = baseQuery(key)
         addQuery[kSecValueData as String] = Data(value.utf8)
         addQuery[kSecAttrSynchronizable as String] = synchronizable

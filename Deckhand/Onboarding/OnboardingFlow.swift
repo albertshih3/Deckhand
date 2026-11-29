@@ -4,7 +4,6 @@ import DeckhandKit
 enum SetupStep: Hashable {
     case connect
     case address
-    case remote
     case wifi
     case test
     case signIn
@@ -27,6 +26,14 @@ struct OnboardingFlow: View {
                     destination(for: step)
                 }
         }
+        #if DEBUG
+        .task {
+            // Screenshot hook: -DeckhandOnboardingStep connect|server
+            let arguments = ProcessInfo.processInfo.arguments
+            guard let index = arguments.firstIndex(of: "-DeckhandOnboardingStep"), index + 1 < arguments.count else { return }
+            path = arguments[index + 1] == "server" ? [.connect, .address] : [.connect]
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -57,9 +64,7 @@ struct ServerSetupSteps: View {
     var body: some View {
         switch step {
         case .connect, .address:
-            ServerAddressStep(draft: draft) { path.append(.remote) }
-        case .remote:
-            RemoteAccessStep(draft: draft) {
+            ServerDetailsStep(draft: draft) {
                 path.append(draft.hasLocal && draft.hasRemote && AppCapabilities.wifiRules ? .wifi : .test)
             }
         case .wifi:
@@ -87,6 +92,8 @@ struct WelcomeView: View {
     var body: some View {
         WhatsNewLayout(features: WhatsNewRelease.current.features, buttonTitle: "Continue", action: onContinue) {
             Text("Welcome to\n\(Text("Deckhand").foregroundStyle(.tint))")
+        } footer: {
+            PrivacyNote()
         }
     }
 }
@@ -107,7 +114,7 @@ struct ConnectChoiceView: View {
                     .accessibilityHidden(true)
                 Text("Connect to Dockge")
                     .font(.largeTitle.bold())
-                Text("Deckhand works with the Dockge server you already run. There's nothing extra to install.")
+                Text("Connect to your existing Dockge instance or try out the demo.")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -118,10 +125,6 @@ struct ConnectChoiceView: View {
             VStack(spacing: 12) {
                 PrimaryActionButton(title: "Connect Your Server", action: onConnect)
                 SecondaryActionButton(title: "Explore the Demo", action: onDemo)
-                Text("The demo uses sample stacks and doesn't need a server.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 12)
@@ -131,92 +134,95 @@ struct ConnectChoiceView: View {
     }
 }
 
-// MARK: - Address
+// MARK: - Server
 
-struct ServerAddressStep: View {
+/// Name, home (local) address and remote address with optional Cloudflare Access, on one page.
+struct ServerDetailsStep: View {
     @Bindable var draft: ServerDraft
     let onContinue: () -> Void
     @FocusState private var focused: Field?
 
-    private enum Field { case name, address }
+    private enum Field { case name, local, remote }
 
     var body: some View {
-        OnboardingPage(
-            symbol: "house.fill",
-            title: "Your Server",
-            subtitle: "Enter the address you use to open Dockge at home, the same one you'd type in Safari."
-        ) {
+        OnboardingPage(symbol: "server.rack", title: "Your Server") {
             Section {
-                TextField("Name", text: $draft.name, prompt: Text("Home Server"))
+                TextField("Name", text: $draft.name, prompt: Text("Server Name"))
                     .focused($focused, equals: .name)
                     .submitLabel(.next)
-                    .onSubmit { focused = .address }
-                TextField("Home Address", text: $draft.localAddress, prompt: Text("192.168.1.10:5001"))
-                    .urlEntry()
-                    .focused($focused, equals: .address)
-                    .submitLabel(.continue)
-                    .onSubmit { if canContinue { onContinue() } }
-            } footer: {
-                if draft.hasLocal && !draft.isLocalValid {
-                    Text("That doesn't look like an address. Try something like 192.168.1.10:5001.")
-                        .foregroundStyle(.red)
-                } else {
-                    Text("Usually your server's IP address and port. Leave it empty if you only reach Dockge through a domain.")
-                }
+                    .onSubmit { focused = .local }
             }
+            ServerAddressSections(draft: draft, focused: $focused, local: .local, remote: .remote)
         } actions: {
             PrimaryActionButton(title: "Continue", action: onContinue)
-                .disabled(!canContinue)
+                .disabled(!draft.canSave)
         }
-        .onAppear { focused = .name }
+        .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-DeckhandNoAutoFocus") { return }
+            #endif
+            focused = .name
+        }
     }
-
-    private var canContinue: Bool { draft.isLocalValid }
 }
 
-// MARK: - Remote
-
-struct RemoteAccessStep: View {
+/// The home and remote address sections of server setup.
+struct ServerAddressSections<Field: Hashable>: View {
     @Bindable var draft: ServerDraft
-    let onContinue: () -> Void
+    var focused: FocusState<Field?>.Binding
+    let local: Field
+    let remote: Field
 
     var body: some View {
-        OnboardingPage(
-            symbol: "globe",
-            title: "Away From Home",
-            subtitle: "Add the domain you use to reach Dockge from anywhere, like through a Cloudflare Tunnel."
-        ) {
-            Section {
-                TextField("Remote Address", text: $draft.remoteAddress, prompt: Text("dockge.example.com"))
-                    .urlEntry()
-            } footer: {
-                if draft.hasRemote && draft.remoteURL == nil {
-                    Text("That doesn't look like an address.").foregroundStyle(.red)
-                } else if draft.remoteIsInsecure {
-                    Label("This address isn't encrypted. Use https:// so your sign-in can't be read on the way.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
+        Section {
+            TextField("Home Address", text: $draft.localAddress, prompt: Text("192.168.1.10:5001"))
+                .urlEntry()
+                .focused(focused, equals: local)
+                .submitLabel(.next)
+                .onSubmit { focused.wrappedValue = remote }
+        } header: {
+            Text("At Home · Optional")
+        } footer: {
+            if draft.hasLocal && !draft.isLocalValid {
+                Text("That doesn't look like an address. Try something like 192.168.1.10:5001.")
+                    .foregroundStyle(.red)
+            } else {
+                Text("Your server's IP address and port, used on your home network.")
             }
+        }
 
-            if draft.hasRemote {
-                Section {
-                    Toggle("Protected by Cloudflare Access", isOn: $draft.usesCloudflareAccess.animation())
-                    if draft.usesCloudflareAccess {
-                        TextField("Client ID", text: $draft.cloudflareClientID, prompt: Text("…access"))
-                            .plainTextEntry()
-                            .textContentType(.username)
-                        SecureField("Client Secret", text: $draft.cloudflareClientSecret)
-                            .plainTextEntry()
-                    }
-                } footer: {
-                    if draft.usesCloudflareAccess {
-                        Text("Create a service token in Cloudflare Zero Trust, then add a policy with the **Service Auth** action to your Dockge application. The token is stored in your Keychain.")
-                    }
+        Section {
+            TextField("Remote Address", text: $draft.remoteAddress, prompt: Text("dockge.example.com"))
+                .urlEntry()
+                .focused(focused, equals: remote)
+        } header: {
+            Text("On the Go")
+        } footer: {
+            if draft.hasRemote && draft.remoteURL == nil {
+                Text("That doesn't look like an address.").foregroundStyle(.red)
+            } else if draft.remoteIsInsecure {
+                Label("This address isn't encrypted. Use https:// so your sign-in can't be read on the way.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            } else {
+                Text("The domain you use to reach Dockge from anywhere, such as through a Cloudflare Tunnel.")
+            }
+        }
+
+        if draft.hasRemote {
+            Section {
+                Toggle("Protected by Cloudflare Access", isOn: $draft.usesCloudflareAccess.animation())
+                if draft.usesCloudflareAccess {
+                    TextField("Client ID", text: $draft.cloudflareClientID, prompt: Text("Client ID"))
+                        .plainTextEntry()
+                        .textContentType(.username)
+                    SecureField("Client Secret", text: $draft.cloudflareClientSecret, prompt: Text("Client Secret"))
+                        .plainTextEntry()
+                }
+            } footer: {
+                if draft.usesCloudflareAccess {
+                    Text("This token will be stored in your Keychain.")
                 }
             }
-        } actions: {
-            PrimaryActionButton(title: draft.hasRemote ? "Continue" : "Skip", action: onContinue)
-                .disabled(!draft.isRemoteValid || !(draft.hasLocal || draft.hasRemote))
         }
     }
 }

@@ -458,11 +458,12 @@ extension MockDockge {
 
     /// A believable home server for previews, screenshots and the app's mock mode.
     /// Log in with `demo` / `demo`.
-    public static func demo(actionDuration: Duration = .seconds(2)) -> MockDockge {
+    public static func demo(actionDuration: Duration = .seconds(2), version: String = Dockge.supportedVersion) -> MockDockge {
         func compose(_ services: [(String, String)]) -> String {
             "services:\n" + services.map { "  \($0.0):\n    image: \($0.1)\n    restart: unless-stopped\n" }.joined()
         }
         return MockDockge(
+            version: version,
             accounts: ["demo": "demo"],
             stacks: [
                 Stack(name: "immich", status: .running, composeYAML: compose([

@@ -40,7 +40,7 @@ struct ServerEditorView: View {
         @Bindable var draft = draft
         Form {
             Section("Name") {
-                TextField("Name", text: $draft.name, prompt: Text("Home Server"))
+                TextField("Name", text: $draft.name, prompt: Text("Server Name"))
             }
 
             Section {
@@ -54,7 +54,7 @@ struct ServerEditorView: View {
                     }
                 }
             } header: {
-                Text("At Home")
+                Text("At Home · Optional")
             } footer: {
                 if let wifiMessage {
                     Text(wifiMessage).foregroundStyle(.orange)
@@ -71,18 +71,20 @@ struct ServerEditorView: View {
                 if draft.hasRemote {
                     Toggle("Cloudflare Access", isOn: $draft.usesCloudflareAccess.animation())
                     if draft.usesCloudflareAccess {
-                        TextField("Client ID", text: $draft.cloudflareClientID)
+                        TextField("Client ID", text: $draft.cloudflareClientID, prompt: Text("Client ID"))
                             .plainTextEntry()
-                        SecureField("Client Secret", text: $draft.cloudflareClientSecret)
+                        SecureField("Client Secret", text: $draft.cloudflareClientSecret, prompt: Text("Client Secret"))
                             .plainTextEntry()
                     }
                 }
             } header: {
-                Text("Away From Home")
+                Text("On the Go")
             } footer: {
                 if draft.remoteIsInsecure {
                     Label("This address isn't encrypted. Use https://.", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
+                } else if draft.hasRemote && draft.usesCloudflareAccess {
+                    Text("This token will be stored in your Keychain.")
                 }
             }
 

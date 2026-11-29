@@ -22,10 +22,7 @@ struct WhatsNewRelease {
                 detail: "Updates run on your server, so you can put your phone down while they finish."),
         Feature(symbol: "house.fill",
                 title: "Home or Away",
-                detail: "Uses your home address on your Wi-Fi and your remote address everywhere else, including behind Cloudflare Access."),
-        Feature(symbol: "lock.shield.fill",
-                title: "Private by Design",
-                detail: "Deckhand talks directly to your server. Credentials stay in your Keychain."),
+                detail: "Set up local and remote connections to access your Dockge instance at home or on the go."),
     ])
 }
 
@@ -56,11 +53,21 @@ struct FeatureRow: View {
 }
 
 /// The Apple-style welcome / what's-new layout: title, features, footnote, and a pinned Continue button.
-struct WhatsNewLayout<Title: View>: View {
+struct WhatsNewLayout<Title: View, Footer: View>: View {
     let features: [WhatsNewRelease.Feature]
     let buttonTitle: LocalizedStringKey
     let action: () -> Void
     @ViewBuilder let title: Title
+    @ViewBuilder let footer: Footer
+
+    init(features: [WhatsNewRelease.Feature], buttonTitle: LocalizedStringKey, action: @escaping () -> Void,
+         @ViewBuilder title: () -> Title, @ViewBuilder footer: () -> Footer = { EmptyView() }) {
+        self.features = features
+        self.buttonTitle = buttonTitle
+        self.action = action
+        self.title = title()
+        self.footer = footer()
+    }
 
     var body: some View {
         ScrollView {
@@ -80,16 +87,7 @@ struct WhatsNewLayout<Title: View>: View {
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 20) {
-                Label {
-                    Text("Deckhand connects only to servers you add. Nothing passes through us.")
-                } icon: {
-                    Image(systemName: "person.badge.shield.checkmark.fill")
-                        .foregroundStyle(.tint)
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .labelStyle(StackedLabelStyle())
+                footer
 
                 Button(action: action) {
                     Text(buttonTitle)
@@ -102,6 +100,34 @@ struct WhatsNewLayout<Title: View>: View {
             .padding(.horizontal, 32)
             .padding(.bottom, 12)
             .frame(maxWidth: 560)
+        }
+    }
+}
+
+/// How Deckhand connects, and the choice to sync credentials with iCloud Keychain.
+struct PrivacyNote: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Label {
+                Text("Deckhand connects directly to your Dockge server at the addresses you enter. Nothing passes through us. Optionally, you can sync your credentials to your other devices with iCloud Keychain.")
+            } icon: {
+                Image(systemName: "person.badge.shield.checkmark.fill")
+                    .foregroundStyle(.tint)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .labelStyle(StackedLabelStyle())
+
+            Toggle(isOn: Binding(get: { model.iCloudSync }, set: { model.iCloudSync = $0 })) {
+                Label("Sync with iCloud Keychain", systemImage: "key.icloud")
+                    .font(.subheadline.weight(.medium))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassEffect(.regular, in: .capsule)
         }
     }
 }

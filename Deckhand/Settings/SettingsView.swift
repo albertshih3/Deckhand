@@ -43,11 +43,16 @@ struct SettingsView: View {
                     }
                 }
 
-                if AppCapabilities.iCloudSync {
-                    Section {
-                        Toggle("Sync with iCloud", isOn: Binding(get: { model.iCloudSync }, set: { model.iCloudSync = $0 }))
-                    } footer: {
-                        Text("Keeps your servers and their credentials in sync across your devices through iCloud. Changes to syncing take effect the next time Deckhand opens.")
+                Section {
+                    Toggle(AppCapabilities.iCloudSync ? "Sync with iCloud" : "Sync with iCloud Keychain",
+                           isOn: Binding(get: { model.iCloudSync }, set: { model.iCloudSync = $0 }))
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    if AppCapabilities.iCloudSync {
+                        Text("Syncs your servers with iCloud and your credentials with iCloud Keychain. Turn off to keep everything on this device only. Server syncing changes take effect the next time Deckhand opens.")
+                    } else {
+                        Text("Syncs your sign-in and access tokens to your other devices with iCloud Keychain. Turn off to keep them on this device only.")
                     }
                 }
 

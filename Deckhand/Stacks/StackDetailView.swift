@@ -12,6 +12,8 @@ struct StackDetailView: View {
     @State private var services: [String: [ServiceContainerStatus]] = [:]
     @State private var loadError: String?
     @State private var confirmDown = false
+    @State private var confirmDownFromMenu = false
+    @State private var stats: [String: ContainerStats] = [:]
     @State private var confirmDelete = false
     @State private var deleteConfirmation = ""
     @State private var showLogs = false
@@ -46,7 +48,8 @@ struct StackDetailView: View {
                 }
             }
 
-            ServicesSection(overview: overview, statuses: services, canControl: session.capabilities.serviceActions) { service, action in
+            ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
+                            canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
                 runService(action, service)
             }
 
@@ -96,10 +99,14 @@ struct StackDetailView: View {
             Section {
                 Button("Stop and Remove Containers", role: .destructive) { confirmDown = true }
                     .disabled(runningAction != nil || !session.isConnected || status == .createdFile)
+                    // Anchored to the button, so the dialog points at what was tapped.
+                    .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
+                        Button("Stop and Remove", role: .destructive) { run(.down) }
+                    } message: {
+                        Text("The stack's files are kept, so you can deploy it again later.")
+                    }
                 Button("Delete Stack", role: .destructive) { confirmDelete = true }
                     .disabled(runningAction != nil || !session.isConnected)
-            } footer: {
-                Text("Removing containers keeps the stack's files. Deleting removes its containers and its folder on the server.")
             }
         }
         .groupedListStyle()
@@ -112,12 +119,17 @@ struct StackDetailView: View {
             ToolbarItem(placement: .trailingAction) {
                 Menu {
                     StackActionMenu(status: status, isPinned: isPinned, disabled: runningAction != nil || !session.isConnected) { action in
-                        if action == .down { confirmDown = true } else { run(action) }
+                        if action == .down { confirmDownFromMenu = true } else { run(action) }
                     } onTogglePin: {
                         favorites.toggle(ref, server: session.id)
                     }
                 } label: {
                     Label("More", systemImage: "ellipsis")
+                }
+                .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDownFromMenu, titleVisibility: .visible) {
+                    Button("Stop and Remove", role: .destructive) { run(.down) }
+                } message: {
+                    Text("The stack's files are kept, so you can deploy it again later.")
                 }
             }
         }
@@ -160,10 +172,8 @@ struct StackDetailView: View {
         .onChange(of: LoadKey(status: status, connected: session.isConnected)) {
             Task { await load() }
         }
-        .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
-            Button("Stop and Remove", role: .destructive) { run(.down) }
-        } message: {
-            Text("The stack's files are kept, so you can deploy it again later.")
+        .task(id: StatsKey(enabled: session.capabilities.dockerStats && session.isConnected && status.isRunning)) {
+            await pollStats()
         }
         .alert("Delete \(ref.name)?", isPresented: $confirmDelete) {
             TextField(ref.name, text: $deleteConfirmation)
@@ -183,6 +193,24 @@ struct StackDetailView: View {
     }
 
     // MARK: Data
+
+    private struct StatsKey: Hashable { var enabled: Bool }
+
+    /// CPU and memory per container, every few seconds while the stack is on screen.
+    /// Only on Dockge versions with `dockerStats` (not 1.5.0).
+    private func pollStats() async {
+        guard session.capabilities.dockerStats, status.isRunning else {
+            stats = [:]
+            return
+        }
+        let agent = ref.agent
+        while !Task.isCancelled {
+            if let all = try? await session.withConnection({ try await $0.dockerStats(agent: agent) }) {
+                stats = all
+            }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
 
     private struct LoadKey: Hashable {
         var status: StackStatus
@@ -268,7 +296,8 @@ private struct StackHeader: View {
                 .foregroundStyle(runningAction == nil ? AnyShapeStyle(status.color) : AnyShapeStyle(.tint))
                 .symbolEffect(.rotate, isActive: runningAction != nil)
             Text(runningAction?.progressTitle ?? status.title)
-                .contentTransition(.opacity)
+                .contentTransition(.numericText())
+                .animation(.smooth, value: runningAction?.progressTitle ?? status.title)
             if !isManaged {
                 Text("· Not managed by Dockge")
                     .foregroundStyle(.secondary)
@@ -327,29 +356,50 @@ struct ActivityProgressRow: View {
     let fraction: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             Label(action.progressTitle, systemImage: action.systemImage)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.tint)
-            ProgressView(value: fraction) {
-                EmptyView()
-            } currentValueLabel: {
+            ActionProgressBar(status: status, fraction: fraction)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A progress bar with the current step below it and the percentage on the trailing edge.
+/// Text changes roll in place instead of cross-fading.
+struct ActionProgressBar: View {
+    let status: String
+    let fraction: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(status)
-                    .contentTransition(.opacity)
                     .lineLimit(1)
+                    .contentTransition(.numericText())
+                Spacer(minLength: 0)
+                Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: fraction))
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
-            .animation(.default, value: fraction)
         }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
+        .animation(.smooth(duration: 0.4), value: status)
+        .animation(.smooth(duration: 0.4), value: fraction)
     }
 }
 
 private struct ServicesSection: View {
     let overview: ComposeOverview
     let statuses: [String: [ServiceContainerStatus]]
+    let stats: [String: ContainerStats]
+    let stackName: String
+    /// Per-service start/stop/restart; only Dockge versions newer than 1.5.0 support it.
     let canControl: Bool
     let perform: (String, StackAction) -> Void
 
@@ -358,32 +408,13 @@ private struct ServicesSection: View {
         if !names.isEmpty {
             Section("Services") {
                 ForEach(names, id: \.self) { name in
-                    let state = ServiceState(raw: statuses[name]?.first?.status ?? "")
-                    HStack(spacing: 12) {
-                        StatusDot(color: state.color, label: state.title)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(name)
-                            if let image = overview.services.first(where: { $0.name == name })?.image {
-                                Text(image)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        Spacer(minLength: 8)
-                        Text(state.title)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .contextMenu {
-                        if canControl {
-                            Button("Start", systemImage: "play") { perform(name, .start) }
-                            Button("Restart", systemImage: "arrow.clockwise") { perform(name, .restart) }
-                            Button("Stop", systemImage: "stop") { perform(name, .stop) }
-                        }
-                    }
+                    ServiceRow(
+                        name: name,
+                        image: overview.services.first(where: { $0.name == name })?.image,
+                        state: ServiceState(raw: statuses[name]?.first?.status ?? ""),
+                        stats: stats(for: name),
+                        canControl: canControl
+                    ) { perform(name, $0) }
                 }
             }
         }
@@ -394,6 +425,80 @@ private struct ServicesSection: View {
         var names = overview.services.map(\.name)
         for name in statuses.keys.sorted() where !names.contains(name) { names.append(name) }
         return names
+    }
+
+    private func stats(for service: String) -> ContainerStats? {
+        let candidates = (statuses[service]?.compactMap(\.name) ?? []) + ["\(stackName)-\(service)-1", "\(stackName)_\(service)_1"]
+        return candidates.lazy.compactMap { stats[$0] }.first
+    }
+}
+
+private struct ServiceRow: View {
+    let name: String
+    let image: String?
+    let state: ServiceState
+    let stats: ContainerStats?
+    let canControl: Bool
+    let perform: (StackAction) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            StatusDot(color: state.color, label: state.title)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name)
+                if let image {
+                    Text(image)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if let usage {
+                    Text(usage)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                        .animation(.smooth, value: usage)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(state.title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if canControl {
+                Menu {
+                    controls
+                } label: {
+                    Label("Actions for \(name)", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                        .font(.title3)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .contextMenu {
+            if canControl { controls }
+        }
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        Button("Start", systemImage: "play") { perform(.start) }
+        Button("Restart", systemImage: "arrow.clockwise") { perform(.restart) }
+        Button("Stop", systemImage: "stop", role: .destructive) { perform(.stop) }
+    }
+
+    /// "1.25% CPU · 42MiB" (memory in use, without the limit).
+    private var usage: String? {
+        guard let stats else { return nil }
+        var parts: [String] = []
+        if let cpu = stats.cpu { parts.append(String(localized: "\(cpu) CPU")) }
+        if let memory = stats.memoryUsage?.components(separatedBy: " / ").first, !memory.isEmpty {
+            parts.append(memory)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
