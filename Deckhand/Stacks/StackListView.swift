@@ -28,13 +28,15 @@ struct StackListView: View {
             StatusBanner(session: session) { showSignIn = true }
 
             if showsOverview {
-                // In a section header, like the stack detail's tiles: rows would clip the glass.
+                // A bare row (no inset, no background), so the tiles line up with the search
+                // field and the list's rows.
                 Section {
-                } header: {
                     OverviewTiles(counts: overviewCounts, selection: $overviewFilter)
-                        .textCase(nil)
-                        .foregroundStyle(.primary)
-                        .padding(.bottom, 4)
+                        #if os(iOS)
+                        .listRowInsets(EdgeInsets())
+                        #endif
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
             }
 

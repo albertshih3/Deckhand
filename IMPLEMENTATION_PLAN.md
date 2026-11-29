@@ -373,7 +373,7 @@ Notes:
 > **As built:**
 > - The top of the stack list has glass tiles in the style of Reminders' smart lists: **Running**, **Stopped** and **Not Deployed** always, plus **Partially Running** and **In Progress** (stacks with a running action) when any exist. Each tile shows a symbol, a count (`numericText`) and the existing status title. Partially running stacks count only as partial, so the tiles add up.
 > - Tapping a tile filters the list to it (pinned and agent sections included); tapping it again clears the filter. The selected tile fills with its colour. Tiles hide while searching.
-> - Tiles sit in a section header, like the stack detail's action tiles, so the list's rounded rows don't clip the glass. The grid is adaptive (`@ScaledMetric` minimum width), so it's two columns on iPhone and the iPad/Mac sidebar, and wider where there's room. VoiceOver reads each tile as one button with its count and a selected trait.
+> - Tiles are a bare list row (no inset or background on iOS), so their edges line up with the search field, banners and the list's rows. (They first sat in a section header, which indented them.) The grid is adaptive (`@ScaledMetric` minimum width), so it's two columns on iPhone and the iPad/Mac sidebar, and wider where there's room. VoiceOver reads each tile as one button with its count and a selected trait.
 > - No new copy: the titles reuse the list's section titles, "Partially Running" and "In Progress". `OverviewFilter` is unit-tested (DeckhandTests). Debug hook: `-DeckhandOverviewFilter running|partial|stopped|notDeployed|inProgress`.
 
 ## 17. Mac Keychain without a provisioning profile (2026-11-29)
