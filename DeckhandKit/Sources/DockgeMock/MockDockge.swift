@@ -198,6 +198,7 @@ public actor MockDockge {
             let yaml = args.dropFirst().first?.stringValue ?? ""
             let env = args.dropFirst(2).first?.stringValue ?? ""
             let isAdd = args.dropFirst(3).first?.boolValue ?? false
+            let previousStatus = stacks[name]?.status
             if let error = save(name: name, yaml: yaml, env: env, isAdd: isAdd) {
                 return await ack(["ok": false, "msg": .string(error)])
             }
@@ -205,19 +206,22 @@ public actor MockDockge {
                 await ack(["ok": true, "msg": "Saved", "msgi18n": true])
                 await sendStackList()
             } else {
-                runAction(name, verb: "up", lines: ["Network \(name)_default Created", "Container \(name)-web-1 Started"], final: .running, ack: ack, from: id)
+                let script = composeScript(name)
+                let deployed = previousStatus.map { $0 != .createdFile } ?? false
+                let blocks = (deployed ? [] : [script.pull()]) + [script.up(recreate: previousStatus == .running)]
+                runAction(name, verb: "up -d --remove-orphans", blocks: blocks, final: .running, ack: ack, from: id)
             }
 
-        case "startStack": await stackAction(name, "up", ["Container \(name)-web-1 Started"], .running, ack, id)
-        case "stopStack": await stackAction(name, "stop", ["Container \(name)-web-1 Stopped"], .exited, ack, id)
-        case "restartStack": await stackAction(name, "restart", ["Container \(name)-web-1 Restarted"], .running, ack, id)
+        case "startStack": await stackAction(name, "up -d --remove-orphans", { [$0.up(recreate: false)] }, .running, ack, id)
+        case "stopStack": await stackAction(name, "stop", { [$0.stop()] }, .exited, ack, id)
+        case "restartStack": await stackAction(name, "restart", { [$0.restart()] }, .running, ack, id)
         case "updateStack":
             let wasRunning = stacks[name]?.status == .running
-            await stackAction(name, "pull", [" web Pulling", " web Pulled"] + (wasRunning ? ["Container \(name)-web-1 Recreated"] : []), wasRunning ? .running : nil, ack, id)
-        case "downStack": await stackAction(name, "down", ["Container \(name)-web-1 Removed"], .createdFile, ack, id)
+            await stackAction(name, "pull", { wasRunning ? [$0.pull(), $0.up(recreate: true)] : [$0.pull()] }, wasRunning ? .running : nil, ack, id)
+        case "downStack": await stackAction(name, "down", { [$0.down()] }, .createdFile, ack, id)
         case "deleteStack":
             guard stacks[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
-            runAction(name, verb: "down", lines: ["Container \(name)-web-1 Removed"], final: nil, delete: true, ack: ack, from: id)
+            runAction(name, verb: "down", blocks: [composeScript(name).down()], final: nil, delete: true, ack: ack, from: id)
 
         case "serviceStatusList":
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
@@ -270,22 +274,30 @@ public actor MockDockge {
         return nil
     }
 
-    private func stackAction(_ name: String, _ verb: String, _ lines: [String], _ final: StackStatus?, _ ack: @escaping @Sendable (JSONValue) async -> Void, _ id: UUID) async {
+    private func stackAction(_ name: String, _ verb: String, _ blocks: (ComposeScript) -> [[[String]]], _ final: StackStatus?, _ ack: @escaping @Sendable (JSONValue) async -> Void, _ id: UUID) async {
         guard stacks[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
-        runAction(name, verb: verb, lines: lines, final: final, ack: ack, from: id)
+        runAction(name, verb: verb, blocks: blocks(composeScript(name)), final: final, ack: ack, from: id)
     }
 
-    /// Streams compose-style output to the requesting connection, then applies the result and acks.
-    private func runAction(_ name: String, verb: String, lines: [String], final: StackStatus?, delete: Bool = false,
+    private func composeScript(_ name: String) -> ComposeScript {
+        let services = stacks[name].map { Self.serviceNames(in: $0.composeYAML) } ?? []
+        return ComposeScript(stack: name, services: services.isEmpty ? ["web"] : services)
+    }
+
+    /// Streams compose-style TTY output to the requesting connection (one frame per step,
+    /// redrawn in place like compose does), then applies the result and acks.
+    private func runAction(_ name: String, verb: String, blocks: [[[String]]], final: StackStatus?, delete: Bool = false,
                            ack: @escaping @Sendable (JSONValue) async -> Void, from id: UUID) {
         let terminal = TerminalName.compose(.local(name))
         let failing = failingStacks.contains(name)
-        let step = actionDuration / max(1, lines.count + 1)
+        let frames = ComposeScript.render(failing ? Array(blocks.prefix(1)).map { Array($0.prefix(2)) } : blocks)
+        // `actionDuration` is the time a ten-frame action takes; bigger stacks take longer.
+        let step = actionDuration / 10
         Task {
             await self.writeTerminal(terminal, "$ docker compose \(verb)\r\n", to: id)
-            for line in lines {
+            for frame in frames {
                 try? await Task.sleep(for: step)
-                await self.writeTerminal(terminal, line + "\r\n", to: id)
+                await self.writeTerminal(terminal, frame, to: id)
             }
             try? await Task.sleep(for: step)
             if failing {
@@ -458,6 +470,114 @@ extension MockDockge {
             ],
             actionDuration: actionDuration
         )
+    }
+}
+
+// MARK: - Compose output
+
+/// Believable `docker compose` TTY output for the mock: a header with counts, a line per
+/// service or container, and image layers while pulling.
+struct ComposeScript {
+    let stack: String
+    let services: [String]
+
+    private var containers: [String] { services.map { "\(stack)-\($0)-1" } }
+
+    /// `compose pull`: every service starts pulling, then each one downloads and extracts its layers.
+    func pull() -> [[String]] {
+        var frames: [[String]] = []
+        func frame(done: Int, current: Int?, layers: [String]) -> [String] {
+            var lines = ["[+] Pulling \(done)/\(services.count)"]
+            for (index, service) in services.enumerated() {
+                if index < done {
+                    lines.append(" ✔ \(service) Pulled")
+                } else if index == current {
+                    lines.append(" ⠙ \(service) Pulling")
+                    lines += layers
+                } else {
+                    lines.append(" ⠋ \(service) Pulling")
+                }
+            }
+            return lines
+        }
+        frames.append(frame(done: 0, current: nil, layers: []))
+        for (index, service) in services.enumerated() {
+            let ids = (0..<(2 + service.count % 2)).map { Self.layerID(service, $0) }
+            let sizes = ids.indices.map { 12 + ($0 * 17 + service.count * 5) % 40 }
+            func layers(_ status: (Int) -> String) -> [String] { ids.indices.map { "   ⠿ \(ids[$0]) \(status($0))" } }
+            frames.append(frame(done: index, current: index, layers: layers { _ in "Pulling fs layer" }))
+            for percent in [20, 55, 90] {
+                frames.append(frame(done: index, current: index, layers: layers { layer in
+                    let size = sizes[layer]
+                    let bar = String(repeating: "=", count: percent / 10) + ">" + String(repeating: " ", count: 10 - percent / 10)
+                    return "Downloading [\(bar)]  \(Double(size * percent) / 100)MB/\(size)MB"
+                }))
+            }
+            frames.append(frame(done: index, current: index, layers: layers { _ in "Extracting [==========>]" }))
+            frames.append(frame(done: index + 1, current: nil, layers: []))
+        }
+        return frames
+    }
+
+    /// `compose up -d`: creates the network, then creates (or recreates) and starts each container.
+    func up(recreate: Bool) -> [[String]] {
+        let total = containers.count + 1
+        let network = " ✔ Network \(stack)_default  " + (recreate ? "Created" : "Created")
+        var frames: [[String]] = []
+        let steps = recreate ? ["Recreate", "Recreated", "Starting", "Started"] : ["Creating", "Created", "Starting", "Started"]
+        for (stepIndex, step) in steps.enumerated() {
+            let done = step == "Started" ? total : 1
+            var lines = ["[+] Running \(done)/\(total)", network]
+            lines += containers.map { " \(stepIndex == steps.count - 1 ? "✔" : "⠿") Container \($0)  \(step)" }
+            frames.append(lines)
+        }
+        return frames
+    }
+
+    func stop() -> [[String]] { oneByOne(verb: "Stopping", active: "Stopping", done: "Stopped") }
+    func restart() -> [[String]] { oneByOne(verb: "Restarting", active: "Restarting", done: "Started") }
+
+    func down() -> [[String]] {
+        var frames = oneByOne(verb: "Running", active: "Removing", done: "Removed", extra: 1)
+        let total = containers.count + 1
+        frames.append(["[+] Running \(total)/\(total)"] + containers.map { " ✔ Container \($0)  Removed" } + [" ✔ Network \(stack)_default  Removed"])
+        return frames
+    }
+
+    private func oneByOne(verb: String, active: String, done: String, extra: Int = 0) -> [[String]] {
+        let total = containers.count + extra
+        return (0...containers.count).map { finished in
+            ["[+] \(verb) \(finished)/\(total)"] + containers.enumerated().map { index, container in
+                index < finished ? " ✔ Container \(container)  \(done)" : " ⠋ Container \(container)  \(active)"
+            }
+        }
+    }
+
+    /// Frames as compose's TTY writer draws them: hide the cursor, move up over the previous
+    /// frame of the same block, rewrite every line, show the cursor.
+    static func render(_ blocks: [[[String]]]) -> [String] {
+        var chunks: [String] = []
+        for block in blocks {
+            var previous = 0
+            for frame in block {
+                var chunk = "\u{1B}[?25l"
+                if previous > 0 { chunk += "\u{1B}[\(previous)A\u{1B}[0G" }
+                for line in frame {
+                    chunk += "\u{1B}[2K" + line + "\r\n"
+                }
+                chunk += "\u{1B}[?25h"
+                chunks.append(chunk)
+                previous = frame.count
+            }
+        }
+        return chunks
+    }
+
+    private static func layerID(_ service: String, _ index: Int) -> String {
+        var hash: UInt64 = 1_469_598_103_934_665_603
+        for byte in "\(service)#\(index)".utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+        let hex = String(hash, radix: 16)
+        return String((String(repeating: "0", count: 16) + hex).suffix(12))
     }
 }
 

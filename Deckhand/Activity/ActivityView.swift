@@ -62,11 +62,22 @@ struct ActivityRow: View {
         HStack(spacing: 12) {
             icon.frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(activity.isRunning ? "\(activity.action.progressTitle) \(activity.key.ref.name)" : activity.title)
+                Text(activity.isRunning ? activity.action.inProgressTitle(for: activity.key.ref.name) : activity.title)
                     .font(.body)
-                Text("\(activity.serverName) · \(activity.startedAt.formatted(.relative(presentation: .named)))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                if activity.isRunning {
+                    Text(activity.status)
+                        .font(.subheadline)
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                    ProgressView(value: activity.progress.fraction)
+                        .padding(.top, 4)
+                        .animation(.default, value: activity.progress.fraction)
+                } else {
+                    Text("\(activity.serverName) · \(activity.startedAt.formatted(.relative(presentation: .named)))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -128,8 +139,7 @@ struct ActivityDetailView: View {
     private func outcomeBanner(_ activity: ActionCenter.Activity) -> some View {
         switch activity.outcome {
         case nil:
-            Label(activity.action.progressTitle, systemImage: "hourglass")
-                .foregroundStyle(.tint)
+            ActivityProgressRow(action: activity.action, status: activity.status, fraction: activity.progress.fraction)
         case .succeeded:
             Label(activity.title, systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)

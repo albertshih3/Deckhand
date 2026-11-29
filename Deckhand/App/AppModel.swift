@@ -202,10 +202,10 @@ final class AppModel {
             willStart: { [weak self] activity in
                 guard let self else { return }
                 if self.mode == .live { await self.notifier.requestAuthorizationIfNeeded() }
-                self.keeper.begin(activity: activity.id, title: activity.action.progressTitle.replacingOccurrences(of: "…", with: " \(activity.key.ref.name)"), subtitle: activity.serverName)
+                self.keeper.begin(activity: activity.id, title: activity.action.inProgressTitle(for: activity.key.ref.name), subtitle: activity.serverName)
             },
-            progress: { [weak self] id, fraction, line in
-                self?.keeper.update(activity: id, fraction: fraction, detail: line)
+            progress: { [weak self] id, fraction, status in
+                self?.keeper.update(activity: id, fraction: fraction, status: status)
             },
             didFinish: { [weak self] activity in
                 self?.actionFinished(activity)

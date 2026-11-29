@@ -74,6 +74,12 @@ import DockgeClient
 
         let output = try await connection.terminalBuffer(TerminalName.compose(ref))
         #expect(output.contains("docker compose up"))
+        // A first deploy pulls, then creates and starts: realistic enough for the progress parser.
+        var tracker = ComposeProgressTracker(plan: .apply)
+        tracker.feed(output)
+        #expect(tracker.progress.phase == .starting)
+        #expect(tracker.progress.containers == 2)
+        #expect(tracker.progress.fraction == 1)
 
         try await connection.stopStack(ref)
         #expect(await server.stacks["web"]?.status == .exited)
@@ -82,6 +88,12 @@ import DockgeClient
         try await connection.startStack(ref)
         try await connection.updateStack(ref)
         #expect(await server.stacks["web"]?.status == .running)
+        // Update of a running stack: compose pull, then up (recreating the containers).
+        var update = ComposeProgressTracker(plan: .pullThenApply)
+        let updateOutput = try await connection.terminalBuffer(TerminalName.compose(ref))
+        update.feed(String(updateOutput[updateOutput.range(of: "$ docker compose pull", options: .backwards)!.lowerBound...]))
+        #expect(update.progress.fraction == 1)
+        #expect(update.text.contains("[+] Pulling 2/2"))
 
         await #expect(throws: DockgeError.server("Stack name already exists")) {
             try await connection.saveStack(ref, composeYAML: yaml, composeENV: "", isNew: true)

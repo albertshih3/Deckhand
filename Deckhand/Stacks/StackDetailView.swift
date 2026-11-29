@@ -15,18 +15,24 @@ struct StackDetailView: View {
     @State private var confirmDelete = false
     @State private var deleteConfirmation = ""
     @State private var showLogs = false
+    /// Bumped by every load; only the newest load's result is applied.
+    @State private var loadGeneration = 0
 
     var body: some View {
         List {
+            // The header lives in a section header, not a row: rows are clipped to the
+            // section's rounded corners, which cut off the status symbol and the tiles' shadows.
             Section {
+            } header: {
                 VStack(alignment: .leading, spacing: 14) {
                     StackHeader(status: status, runningAction: runningAction, isManaged: summary?.isManagedByDockge ?? true)
                     ActionTiles(status: status, isBusy: runningAction != nil, isConnected: session.isConnected) { action in
                         run(action)
                     }
                 }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                .textCase(nil)
+                .foregroundStyle(.primary)
+                .padding(.bottom, 8)
             }
 
             if let activity = currentActivity {
@@ -34,17 +40,7 @@ struct StackDetailView: View {
                     NavigationLink {
                         ActivityDetailView(activityID: activity.id)
                     } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(activity.action.progressTitle, systemImage: activity.action.systemImage)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.tint)
-                            if !activity.output.isEmpty {
-                                Text(lastLines(activity.output))
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(3)
-                            }
-                        }
+                        ActivityProgressRow(action: activity.action, status: activity.status, fraction: activity.progress.fraction)
                     }
                 }
             }
@@ -129,7 +125,12 @@ struct StackDetailView: View {
             }
         }
         #endif
-        .task(id: LoadKey(status: status, connected: session.isConnected)) { await load() }
+        .task { await load() }
+        // Reload when the status or connection changes, without cancelling a load in flight
+        // (a cancelled getStack would surface as an error and skip unsubscribing from logs).
+        .onChange(of: LoadKey(status: status, connected: session.isConnected)) {
+            Task { await load() }
+        }
         .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
             Button("Stop and Remove", role: .destructive) { run(.down) }
         } message: {
@@ -170,15 +171,29 @@ struct StackDetailView: View {
 
     private func load() async {
         guard session.isConnected else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         let ref = ref
         do {
             async let services = session.withConnection { try await $0.serviceStatus(ref) }
-            self.detail = try await session.stackDetail(ref)
-            self.services = try await services
+            let detail = try await session.stackDetail(ref)
+            let statuses = try await services
+            // A newer load started meanwhile: its result wins.
+            guard generation == loadGeneration else { return }
+            self.detail = detail
+            self.services = statuses
             loadError = nil
         } catch {
+            // Leaving the screen or a newer load isn't a failure; keep what's shown.
+            guard !Self.isCancellation(error), !Task.isCancelled, generation == loadGeneration else { return }
             loadError = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
         }
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
     }
 
     private func run(_ action: StackAction) {
@@ -202,9 +217,6 @@ struct StackDetailView: View {
         }
     }
 
-    private func lastLines(_ text: String) -> String {
-        text.split(separator: "\n").suffix(3).joined(separator: "\n")
-    }
 }
 
 /// Big status line at the top of a stack.
@@ -240,30 +252,61 @@ private struct ActionTiles: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            tile(.update)
+            tile(.update, color: .accentColor)
             if status.isRunning {
-                tile(.restart)
-                tile(.stop)
+                tile(.restart, color: .orange)
+                tile(.stop, color: .red)
             } else {
-                tile(.start)
+                tile(.start, color: .green)
             }
         }
     }
 
-    private func tile(_ action: StackAction) -> some View {
-        Button { perform(action) } label: {
+    /// Each action has its own colour (symbol and label, on lightly tinted glass), and its
+    /// own symbol and title, so the colour is never the only difference.
+    private func tile(_ action: StackAction, color: Color) -> some View {
+        let enabled = !isBusy && isConnected
+        return Button { perform(action) } label: {
             VStack(spacing: 6) {
                 Image(systemName: action.systemImage)
                     .font(.title3)
                     .frame(height: 24)
                 Text(action.title)
-                    .font(.caption.weight(.medium))
+                    .font(.caption.weight(.semibold))
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
         }
-        .buttonStyle(.glass)
-        .disabled(isBusy || !isConnected)
+        .foregroundStyle(enabled ? AnyShapeStyle(color) : AnyShapeStyle(.tertiary))
+        .buttonStyle(.glass(enabled ? .regular.tint(color.opacity(0.14)) : .regular))
+        .disabled(!enabled)
+    }
+}
+
+/// What a running action is doing now, with a determinate progress bar.
+struct ActivityProgressRow: View {
+    let action: StackAction
+    let status: String
+    let fraction: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(action.progressTitle, systemImage: action.systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.tint)
+            ProgressView(value: fraction) {
+                EmptyView()
+            } currentValueLabel: {
+                Text(status)
+                    .contentTransition(.opacity)
+                    .lineLimit(1)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .animation(.default, value: fraction)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 
