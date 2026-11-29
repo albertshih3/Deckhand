@@ -1,8 +1,7 @@
 import Testing
 @testable import DeckhandKit
 
-@Test func example() async throws {
-    // Write your test here and use APIs like `#expect(...)` to check expected conditions.
-    // Swift Testing Documentation
-    // https://developer.apple.com/documentation/testing
+@Test func reExportsDockgeClient() {
+    // DeckhandKit re-exports DockgeClient, so app targets need a single import.
+    #expect(!DockgeClient.supportedDockgeVersion.isEmpty)
 }

@@ -44,6 +44,7 @@ Promotion PRs are exempt — title them `Release: develop → main`.
 | Check | Runs on | Required for |
 |---|---|---|
 | `kit-tests` | every PR | staging, main |
+| `dockge-integration` (`DockgeClient` on Linux vs. a real Dockge container) | every PR | staging, main |
 | `ios` (build + `DeckhandTests`) | every PR | staging, main |
 | `macos` (build) | every PR | staging, main |
 | `watchos` (build) | every PR | staging, main |
