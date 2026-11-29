@@ -188,6 +188,17 @@ Notes:
 11. `feat(kit): mock transport and launch-argument mock mode`
 
 ### M3 — App: connect & browse
+
+> **As built (iOS first):**
+> - **Launch flow.** First launch shows an Apple-style "Welcome to Deckhand" (the What's New layout), then **Connect Your Server** or **Explore the Demo**. Setup steps: home address → away from home (Cloudflare Access) → Wi-Fi rule → connection test (per endpoint) → sign in (2FA) → done. Later releases reuse the layout as a What's New sheet.
+> - **Navigation.** A sidebar-adaptable `TabView` (Stacks · Activity · Settings · Search role). Stacks is a `NavigationSplitView`; the server switcher is the title menu, and connection status is the navigation subtitle.
+> - **Stack list.** Inset-grouped, sectioned Pinned / Running / Stopped / Not Deployed. Swipe actions, context menus, pull to refresh.
+> - **Stack detail.** Glass action tiles, services (image + state), compose.yaml and .env viewers (values masked), Stop and Remove / Delete (type the name to confirm).
+> - **Activity.** A basic `ActionCenter` streams compose output into an Activity tab now; M4 adds background continuation and notifications.
+> - **Appearance.** Accent picker (Deckhand Teal default + 8 system colors), Light / Dark / System.
+> - **iPhone Duo.** Layout uses only adaptive containers and size-independent views, with no idiom, orientation or screen checks. Verified on the iPhone Duo simulator (vertical tab bar pose).
+> - **Platform config.** `Config/Deckhand-Info.plist` (ATS), `Config/Deckhand-iOS.entitlements` (Wi-Fi info, CloudKit, push), privacy strings. CloudKit is only enabled when an iCloud account is available, because CKContainer traps without the entitlement (unsigned simulator builds).
+
 12. `feat(app): onboarding, add server, Cloudflare Access, test connection`
 13. `feat(app): login with 2FA`
 14. `feat(app): stack list with status, search, favourites, swipe actions`

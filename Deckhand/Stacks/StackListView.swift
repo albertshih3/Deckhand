@@ -1,0 +1,340 @@
+import SwiftUI
+import DeckhandKit
+
+struct StackListView: View {
+    let session: ServerSession
+    @Binding var selection: StackRef?
+
+    @Environment(AppModel.self) private var model
+    @Environment(ActionCenter.self) private var actions
+    @Environment(FavoritesStore.self) private var favorites
+    @State private var query = ""
+    @State private var showSignIn = false
+    @State private var showAddServer = false
+    @State private var pendingDown: StackRef?
+
+    var body: some View {
+        List(selection: $selection) {
+            if model.isDemoActive && session.id == model.demoSession?.id {
+                DemoBanner()
+            }
+            StatusBanner(session: session) { showSignIn = true }
+
+            let groups = groupedStacks
+            if !pinned.isEmpty {
+                Section("Pinned") {
+                    ForEach(pinned) { row(for: $0, showsStatus: true) }
+                }
+            }
+            ForEach(groups, id: \.group) { entry in
+                Section(entry.group.title) {
+                    ForEach(entry.stacks) { row(for: $0) }
+                }
+            }
+        }
+        .groupedListStyle()
+        .overlay { emptyState }
+        .navigationTitle(session.config.name)
+        .navigationSubtitle(ConnectionDescription(session).text)
+        .largeNavigationTitle()
+        .toolbarTitleMenu { serverMenu }
+        .searchable(text: $query, prompt: "Search Stacks")
+        .refreshable { try? await session.refresh() }
+        .animation(.default, value: session.stacks)
+        .sheet(isPresented: $showSignIn) { SignInSheet(session: session) }
+        .sheet(isPresented: $showAddServer) { AddServerFlow() }
+        .confirmationDialog(
+            "Stop and remove the containers for \(pendingDown?.name ?? "")?",
+            isPresented: Binding(get: { pendingDown != nil }, set: { if !$0 { pendingDown = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Stop and Remove", role: .destructive) {
+                if let ref = pendingDown { run(.down, ref) }
+            }
+        } message: {
+            Text("The stack's files are kept, so you can deploy it again later.")
+        }
+    }
+
+    // MARK: Rows
+
+    private func row(for stack: StackSummary, showsStatus: Bool = false) -> some View {
+        let running = actions.runningAction(for: stack.ref, server: session.id)
+        let isPinned = favorites.isPinned(stack.ref, server: session.id)
+        return NavigationLink(value: stack.ref) {
+            StackRow(
+                name: stack.name,
+                status: stack.status,
+                isManaged: stack.isManagedByDockge,
+                agentName: agentName(stack.agent),
+                runningAction: running,
+                isPinned: isPinned,
+                showsStatus: showsStatus
+            )
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if stack.status.isRunning {
+                Button { run(.stop, stack.ref) } label: { Label("Stop", systemImage: "stop.fill") }
+                    .tint(.red)
+                Button { run(.restart, stack.ref) } label: { Label("Restart", systemImage: "arrow.clockwise") }
+                    .tint(.orange)
+            } else {
+                Button { run(.start, stack.ref) } label: { Label("Start", systemImage: "play.fill") }
+                    .tint(.green)
+            }
+            Button { run(.update, stack.ref) } label: { Label("Update", systemImage: "arrow.down.circle") }
+                .tint(.accentColor)
+        }
+        .swipeActions(edge: .leading) {
+            Button { favorites.toggle(stack.ref, server: session.id) } label: {
+                Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
+            }
+            .tint(.yellow)
+        }
+        .contextMenu {
+            StackActionMenu(status: stack.status, isPinned: isPinned, disabled: running != nil || !session.isConnected) { action in
+                switch action {
+                case .down: pendingDown = stack.ref
+                default: run(action, stack.ref)
+                }
+            } onTogglePin: {
+                favorites.toggle(stack.ref, server: session.id)
+            }
+        }
+    }
+
+    private func run(_ action: StackAction, _ ref: StackRef) {
+        Task { await actions.perform(action, on: ref, in: session) }
+    }
+
+    // MARK: Data
+
+    private var filtered: [StackSummary] {
+        guard !query.isEmpty else { return session.stacks }
+        return session.stacks.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var pinned: [StackSummary] {
+        filtered.filter { favorites.isPinned($0.ref, server: session.id) }
+    }
+
+    private var groupedStacks: [(group: StackGroup, stacks: [StackSummary])] {
+        let unpinned = filtered.filter { !favorites.isPinned($0.ref, server: session.id) }
+        let byGroup = Dictionary(grouping: unpinned, by: \.status.group)
+        return StackGroup.allCases.compactMap { group in
+            guard let stacks = byGroup[group], !stacks.isEmpty else { return nil }
+            return (group, stacks)
+        }
+    }
+
+    private func agentName(_ endpoint: String) -> String? {
+        guard session.agents.count > 1, !endpoint.isEmpty else { return nil }
+        return session.agents.first { $0.endpoint == endpoint }?.name ?? endpoint
+    }
+
+    // MARK: Chrome
+
+    @ViewBuilder
+    private var serverMenu: some View {
+        if !model.isDemoActive {
+            ForEach(model.servers) { server in
+                Button {
+                    model.selectedServerID = server.id
+                } label: {
+                    if server.id == session.id {
+                        Label(server.name, systemImage: "checkmark")
+                    } else {
+                        Text(server.name)
+                    }
+                }
+            }
+            Divider()
+        }
+        Button("Add Server…", systemImage: "plus") { showAddServer = true }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if session.stacks.isEmpty {
+            switch session.phase {
+            case .connecting, .idle:
+                ProgressView("Connecting…")
+            case .needsLogin:
+                EmptyView()
+            case .connected:
+                ContentUnavailableView("No Stacks", systemImage: "shippingbox",
+                                       description: Text("Stacks you create in Dockge appear here."))
+            default:
+                EmptyView()
+            }
+        } else if !query.isEmpty && filtered.isEmpty {
+            ContentUnavailableView.search(text: query)
+        }
+    }
+}
+
+/// Start/stop/restart/update/down, shared by context menus and the detail "more" menu.
+struct StackActionMenu: View {
+    let status: StackStatus
+    let isPinned: Bool
+    let disabled: Bool
+    let perform: (StackAction) -> Void
+    let onTogglePin: () -> Void
+
+    var body: some View {
+        Group {
+            Button("Update", systemImage: StackAction.update.systemImage) { perform(.update) }
+            if status.isRunning {
+                Button("Restart", systemImage: StackAction.restart.systemImage) { perform(.restart) }
+                Button("Stop", systemImage: StackAction.stop.systemImage) { perform(.stop) }
+            } else {
+                Button("Start", systemImage: StackAction.start.systemImage) { perform(.start) }
+            }
+        }
+        .disabled(disabled)
+        Divider()
+        Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") { onTogglePin() }
+        Divider()
+        Button("Stop and Remove…", systemImage: StackAction.down.systemImage, role: .destructive) { perform(.down) }
+            .disabled(disabled || status == .createdFile)
+    }
+}
+
+struct StackRow: View {
+    let name: String
+    let status: StackStatus
+    let isManaged: Bool
+    let agentName: String?
+    let runningAction: StackAction?
+    let isPinned: Bool
+    /// Show the status as text (pinned/search rows aren't grouped by status).
+    var showsStatus = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if runningAction != nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 16)
+            } else {
+                StatusDot(color: status.color, label: status.title)
+                    .frame(width: 16)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.body.weight(.medium))
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(runningAction != nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .contentTransition(.opacity)
+                }
+            }
+            Spacer(minLength: 0)
+            if !isManaged {
+                Image(systemName: "lock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityLabel("Not managed by Dockge")
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var subtitle: String? {
+        if let runningAction { return runningAction.progressTitle }
+        var parts: [String] = []
+        if showsStatus { parts.append(status.title) }
+        if let agentName { parts.append(agentName) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Explains connection problems at the top of the list.
+private struct StatusBanner: View {
+    let session: ServerSession
+    let onSignIn: () -> Void
+
+    var body: some View {
+        switch session.phase {
+        case .needsLogin(let message):
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Sign In to Continue", systemImage: "person.crop.circle.badge.exclamationmark")
+                        .font(.headline)
+                    Text(message.map { SignInStep.friendly($0) } ?? String(localized: "Deckhand needs you to sign in to \(session.config.name)."))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("Sign In", action: onSignIn)
+                        .buttonStyle(.glassProminent)
+                        .padding(.top, 4)
+                }
+                .padding(.vertical, 4)
+            }
+        case .waitingToRetry(_, let error):
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Can't Reach \(session.config.name)")
+                            .font(.subheadline.weight(.semibold))
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                    }
+                } icon: {
+                    Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+                }
+                Button("Try Again") { session.reconnect() }
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
+private struct DemoBanner: View {
+    @Environment(AppModel.self) private var model
+    @State private var showAddServer = false
+
+    var body: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Exploring the Demo")
+                        .font(.subheadline.weight(.semibold))
+                    Text("These are sample stacks. Actions are simulated.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Menu {
+                    Button("Connect Your Server", systemImage: "server.rack") { showAddServer = true }
+                    Button("Exit Demo", systemImage: "xmark", role: .destructive) {
+                        Task { await model.exitDemo() }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                }
+                .accessibilityLabel("Demo Options")
+            }
+        }
+        .sheet(isPresented: $showAddServer) { AddServerFlow(exitsDemoOnFinish: true) }
+    }
+}
+
+#Preview {
+    let model = AppModel.preview()
+    NavigationStack {
+        StackListView(session: model.activeSession!, selection: .constant(nil))
+    }
+    .environment(model)
+    .environment(model.actions)
+    .environment(model.favorites)
+    .tint(.deckhandTeal)
+}

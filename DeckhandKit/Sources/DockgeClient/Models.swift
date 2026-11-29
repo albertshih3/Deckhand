@@ -38,7 +38,9 @@ public enum StackStatus: Int, Sendable, Hashable, Codable {
 }
 
 /// An entry in Dockge's stack list.
-public struct StackSummary: Sendable, Hashable, Codable {
+public struct StackSummary: Sendable, Hashable, Codable, Identifiable {
+    public var id: StackRef { ref }
+
     public var name: String
     public var status: StackStatus
     public var isManagedByDockge: Bool
