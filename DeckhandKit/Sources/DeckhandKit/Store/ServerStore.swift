@@ -47,13 +47,19 @@ public final class ServerStore {
     /// Inserts or updates a server. `headerValues` (endpoint id → header name → value) are saved
     /// as secrets; pass `nil` for a value to remove it.
     public func save(_ config: ServerConfig, headerValues: [UUID: [String: String?]] = [:]) throws {
-        let record = try record(id: config.id) ?? {
+        let existing = try record(id: config.id)
+        let staleKeys = existing?.config.map { Self.headerKeys(SecretKey.all(for: $0)) } ?? []
+        let record = existing ?? {
             let record = ServerRecord(id: config.id)
             context.insert(record)
             return record
         }()
         record.apply(config, in: context)
         try context.save()
+
+        // Header values of removed endpoints, or of headers an endpoint no longer sends.
+        let inUse = Set(config.endpoints.flatMap { endpoint in endpoint.headerNames.map { SecretKey.header(endpoint: endpoint.id, name: $0) } })
+        for key in staleKeys where !inUse.contains(key) { try secrets.delete(key) }
 
         for (endpointID, values) in headerValues {
             for (name, value) in values {
@@ -72,6 +78,10 @@ public final class ServerStore {
             context.delete(record)
         }
         try context.save()
+    }
+
+    private static func headerKeys(_ keys: [SecretKey]) -> [SecretKey] {
+        keys.filter { $0.account.hasPrefix("header.") }
     }
 
     /// Reorders servers to match `ids`.

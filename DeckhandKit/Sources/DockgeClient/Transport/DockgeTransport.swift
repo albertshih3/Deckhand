@@ -30,7 +30,11 @@ public actor WebSocketTransport: DockgeTransport {
     private var task: URLSessionWebSocketTask?
 
     public init(configuration: URLSessionConfiguration = .default) {
+        #if canImport(FoundationNetworking)
         session = URLSession(configuration: configuration)
+        #else
+        session = URLSession(configuration: configuration, delegate: RedirectGuard(), delegateQueue: nil)
+        #endif
     }
 
     public func connect(_ request: URLRequest) async throws {
@@ -66,6 +70,8 @@ public actor WebSocketTransport: DockgeTransport {
     public func close() async {
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
+        // The session retains its delegate; one transport is one connection.
+        session.finishTasksAndInvalidate()
     }
 
     private func mapError(_ error: any Error, task: URLSessionWebSocketTask) -> DockgeError {
