@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 import DeckhandKit
 
 struct StackDetailView: View {
@@ -23,8 +24,6 @@ struct StackDetailView: View {
     /// Bumped by every load; only the newest load's result is applied.
     @State private var loadGeneration = 0
     @State private var commandRelay = StackCommandRelay()
-    /// Bumped when the first load was interrupted; loads again shortly.
-    @State private var retryRequest = 0
 
     var body: some View {
         Group {
@@ -193,12 +192,7 @@ struct StackDetailView: View {
             }
         }
         #endif
-        .task { await load() }
-        .task(id: retryRequest) {
-            guard retryRequest > 0 else { return }
-            try? await Task.sleep(for: .seconds(1))
-            await load()
-        }
+        .task(id: session.isConnected) { await loadUntilShown() }
         // A server that's still building its stack list may not know the stack yet.
         .onChange(of: session.hasReceivedStackList) { _, received in
             if received, detail == nil { Task { await load() } }
@@ -288,33 +282,55 @@ struct StackDetailView: View {
     }
     private var overview: ComposeOverview { ComposeOverview(yaml: detail?.composeYAML ?? "") }
 
+    /// Until the stack is on screen, starts a load now and again every few seconds (what
+    /// pull to refresh does); the first answer wins. Loads run unstructured, so SwiftUI
+    /// restarting this view's task can't drop a request halfway.
+    private func loadUntilShown() async {
+        var attempt = 0
+        while detail == nil, loadError == nil, session.isConnected, !Task.isCancelled {
+            Task { await load() }
+            attempt += 1
+            try? await Task.sleep(for: .seconds(min(3 * attempt, 10)))
+        }
+    }
+
     private func load() async {
         guard session.isConnected else { return }
         loadGeneration += 1
         let generation = loadGeneration
         let ref = ref
+        let session = session
+        let started = ContinuousClock.now
+        Self.log.info("Loading \(ref.name, privacy: .public) (#\(generation))")
+        // Container statuses come from `docker compose ps`, which can be slow: show the
+        // stack as soon as Dockge returns it and fill the statuses in when they arrive.
+        let statusRequest = Task { try await session.withConnection { try await $0.serviceStatus(ref) } }
         do {
-            async let services = session.withConnection { try await $0.serviceStatus(ref) }
             let detail = try await session.stackDetail(ref)
-            let statuses = try await services
-            // A newer load started meanwhile: its result wins.
-            guard generation == loadGeneration else { return }
-            self.detail = detail
-            self.services = statuses
-            loadError = nil
+            Self.log.info("Loaded \(ref.name, privacy: .public) (#\(generation)) in \(started.duration(to: .now), privacy: .public)")
+            // The newest load wins, but any answer beats an empty screen.
+            if generation == loadGeneration || self.detail == nil {
+                self.detail = detail
+                loadError = nil
+            }
         } catch {
+            Self.log.error("Loading \(ref.name, privacy: .public) (#\(generation)) failed after \(started.duration(to: .now), privacy: .public): \(String(describing: error), privacy: .public)")
+            statusRequest.cancel()
             // Leaving the screen or a newer load isn't a failure; keep what's shown.
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            if detail == nil, Self.isTransient(error) || !session.hasReceivedStackList {
-                // The connection changed under the first load, or the server is still
-                // listing its stacks: try again rather than leave the screen empty.
-                retryRequest += 1
-                return
-            }
+            // The connection changed under the first load, or the server is still listing
+            // its stacks: `loadUntilShown` tries again rather than show an error.
+            if detail == nil, Self.isTransient(error) || !session.hasReceivedStackList { return }
             guard !Self.isCancellation(error) else { return }
             loadError = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
+            return
+        }
+        if let statuses = try? await statusRequest.value, generation == loadGeneration || services.isEmpty {
+            services = statuses
         }
     }
+
+    private static let log = Logger(subsystem: "net.hackfoundry.Deckhand", category: "StackDetail")
 
     private static func isTransient(_ error: any Error) -> Bool {
         if isCancellation(error) { return true }

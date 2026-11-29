@@ -125,6 +125,9 @@ public actor MockDockge {
 
     public func setLogInterval(_ interval: Duration) { logInterval = interval }
     public func setSlowness(_ delay: Duration) { slowness = delay }
+    /// Never answers the next `getStack`, like a reply lost on the way back.
+    public private(set) var dropsNextStackReply = false
+    public func setDropsNextStackReply(_ drops: Bool = true) { dropsNextStackReply = drops }
 
     /// Who is currently subscribed to `stack`'s logs.
     public func logSubscribers(_ stack: String) -> Int { logSubscriptions[stack]?.count ?? 0 }
@@ -211,6 +214,10 @@ public actor MockDockge {
 
         case "getStack":
             if slowness > .zero { try? await Task.sleep(for: slowness) }
+            if dropsNextStackReply {
+                dropsNextStackReply = false
+                return
+            }
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
             // Like Dockge: fetching a managed stack joins its combined log terminal.
             if stack.isManagedByDockge, agent.isEmpty { subscribeLogs(name, id) }

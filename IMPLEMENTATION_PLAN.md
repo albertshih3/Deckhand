@@ -342,6 +342,7 @@ Notes:
 > - `ServerSession.hasReceivedStackList` is false from login until Dockge's first stack list arrives (building it can take seconds). Until then the stack list shows a spinner instead of "No Stacks".
 > - Stack detail shows a spinner until its first load finishes. If that load is interrupted (the connection changed, or the server is still listing stacks), it retries after a second and again when the stack list arrives, instead of leaving an empty screen until pull to refresh.
 > - The demo server can simulate this with `-DeckhandMockSlow` (3 s for the stack list and each `getStack`).
+> - **Follow-up (on device the detail still needed pull to refresh).** The first load is now self-healing: while the screen is empty, it starts a load right away and again after 3, 6, 9 and then every 10 s, each one detached from the view's task. The first answer wins. Before, a reply that never came held the spinner until the 20 s request timeout, and a cancelled load was dropped silently. The screen shows as soon as `getStack` answers; container statuses (`docker compose ps`) fill in when they arrive. Loads are logged (`os.Logger`, subsystem `net.hackfoundry.Deckhand`, category `StackDetail`) with timings. `-DeckhandMockDropStackReply` drops the first `getStack` reply, and `StackDetailLoadingTests` (UI tests) cover both cases.
 
 ## 12. Still open
 
