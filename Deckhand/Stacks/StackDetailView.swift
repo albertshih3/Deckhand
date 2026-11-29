@@ -14,6 +14,7 @@ struct StackDetailView: View {
     @State private var confirmDown = false
     @State private var confirmDelete = false
     @State private var deleteConfirmation = ""
+    @State private var showLogs = false
 
     var body: some View {
         List {
@@ -50,6 +51,17 @@ struct StackDetailView: View {
 
             ServicesSection(overview: overview, statuses: services, canControl: session.capabilities.serviceActions) { service, action in
                 runService(action, service)
+            }
+
+            if summary?.isManagedByDockge ?? true {
+                Section {
+                    NavigationLink {
+                        LogsView(session: session, ref: ref)
+                    } label: {
+                        Label("Logs", systemImage: "text.alignleft")
+                    }
+                    .disabled(!session.isConnected)
+                }
             }
 
             if let detail {
@@ -107,11 +119,17 @@ struct StackDetailView: View {
             }
         }
         .refreshable { await load() }
-        .task(id: LoadKey(status: status, connected: session.isConnected)) { await load() }
-        .onDisappear {
-            let session = session, ref = ref
-            Task { try? await session.withConnection { try await $0.leaveLogs(ref) } }
+        .navigationDestination(isPresented: $showLogs) { LogsView(session: session, ref: ref) }
+        #if DEBUG
+        .task {
+            // Screenshot hook: -DeckhandOpenLogs
+            if ProcessInfo.processInfo.arguments.contains("-DeckhandOpenLogs") {
+                try? await Task.sleep(for: .seconds(1))
+                showLogs = true
+            }
         }
+        #endif
+        .task(id: LoadKey(status: status, connected: session.isConnected)) { await load() }
         .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
             Button("Stop and Remove", role: .destructive) { run(.down) }
         } message: {
@@ -154,13 +172,9 @@ struct StackDetailView: View {
         guard session.isConnected else { return }
         let ref = ref
         do {
-            let (detail, services) = try await session.withConnection { connection in
-                async let detail = connection.stack(ref)
-                async let services = connection.serviceStatus(ref)
-                return try await (detail, services)
-            }
-            self.detail = detail
-            self.services = services
+            async let services = session.withConnection { try await $0.serviceStatus(ref) }
+            self.detail = try await session.stackDetail(ref)
+            self.services = try await services
             loadError = nil
         } catch {
             loadError = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription

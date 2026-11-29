@@ -14,6 +14,13 @@ final class AppModel {
     let actions = ActionCenter()
     let favorites = FavoritesStore()
 
+    /// Set when a notification is tapped; the Activity tab opens it.
+    var openActivityRequest: ActionCenter.Activity.ID?
+    private(set) var isInBackground = false
+
+    @ObservationIgnored private let keeper = BackgroundActionKeeper()
+    @ObservationIgnored private let notifier = ActionNotifier()
+
     private(set) var servers: [ServerConfig] = []
     private(set) var sessions: [UUID: ServerSession] = [:]
     private(set) var demoSession: ServerSession?
@@ -45,10 +52,10 @@ final class AppModel {
         case .live:
             // CloudKit traps (asynchronously, uncatchably) without the iCloud entitlement, e.g. in
             // unsigned simulator builds. Only use it when an iCloud account is available.
-            let iCloudAvailable = FileManager.default.ubiquityIdentityToken != nil
+            let iCloudAvailable = AppCapabilities.iCloudSync && FileManager.default.ubiquityIdentityToken != nil
             do {
                 container = try DeckhandStorage.makeContainer(iCloudSync: preferences.iCloudSync && iCloudAvailable)
-                if preferences.iCloudSync && !iCloudAvailable {
+                if AppCapabilities.iCloudSync && preferences.iCloudSync && !iCloudAvailable {
                     warning = String(localized: "Sign in to iCloud to sync servers across your devices. They're saved on this device for now.")
                 }
             } catch {
@@ -56,7 +63,7 @@ final class AppModel {
                 container = (try? DeckhandStorage.makeContainer(iCloudSync: false))
                     ?? (try! DeckhandStorage.makeContainer(iCloudSync: false, inMemory: true))
             }
-            secrets = KeychainSecretStore(synchronizable: preferences.iCloudSync)
+            secrets = KeychainSecretStore(synchronizable: preferences.iCloudSync && AppCapabilities.iCloudSync)
             network = NetworkMonitor()
         case .mock, .preview:
             container = try! DeckhandStorage.makeContainer(iCloudSync: false, inMemory: true)
@@ -67,6 +74,8 @@ final class AppModel {
         storageWarning = warning
         selectedServerID = UserDefaults.standard.string(forKey: Self.selectedServerKey).flatMap(UUID.init(uuidString:))
         reload()
+
+        configureActions()
 
         if mode == .mock {
             let session = DeckhandRuntime.makeMockSession()
@@ -165,11 +174,66 @@ final class AppModel {
     // MARK: Lifecycle
 
     func sceneBecameActive() {
+        isInBackground = false
         for session in allSessions { session.start() }
     }
 
+    /// Disconnects idle servers. Servers with an action in flight stay connected (the
+    /// background task keeps the app running) and are stopped when it finishes.
     func sceneEnteredBackground() async {
-        for session in allSessions { await session.stop() }
+        isInBackground = true
+        for session in allSessions where !hasRunningActions(session.id) {
+            await session.stop()
+        }
+    }
+
+    private func hasRunningActions(_ server: UUID) -> Bool {
+        actions.running.contains { $0.key.server == server }
+    }
+
+    // MARK: Actions in the background
+
+    private func configureActions() {
+        guard mode != .preview else { return }
+        notifier.activate()
+        notifier.onOpenActivity = { [weak self] id in self?.openActivityRequest = id }
+
+        actions.hooks = ActionCenter.Hooks(
+            willStart: { [weak self] activity in
+                guard let self else { return }
+                if self.mode == .live { await self.notifier.requestAuthorizationIfNeeded() }
+                self.keeper.begin(activity: activity.id, title: activity.action.progressTitle.replacingOccurrences(of: "…", with: " \(activity.key.ref.name)"), subtitle: activity.serverName)
+            },
+            progress: { [weak self] id, fraction, line in
+                self?.keeper.update(activity: id, fraction: fraction, detail: line)
+            },
+            didFinish: { [weak self] activity in
+                self?.actionFinished(activity)
+            }
+        )
+    }
+
+    private func actionFinished(_ activity: ActionCenter.Activity) {
+        keeper.finish(activity: activity.id, success: activity.outcome == .succeeded)
+        guard isInBackground else { return }
+
+        let stack = activity.key.ref.name
+        switch activity.outcome {
+        case .succeeded:
+            notifier.notify(title: activity.title, body: activity.serverName, activity: activity.id, server: activity.key.server, failed: false)
+        case .failed(let message):
+            notifier.notify(title: activity.action.failureTitle(for: stack), body: message, activity: activity.id, server: activity.key.server, failed: true)
+        case .interrupted:
+            notifier.notify(title: String(localized: "\(stack) is still running an action"),
+                            body: String(localized: "Deckhand lost the connection, but the action continues on \(activity.serverName)."),
+                            activity: activity.id, server: activity.key.server, failed: false)
+        case nil:
+            break
+        }
+
+        if !hasRunningActions(activity.key.server), let session = session(id: activity.key.server) {
+            Task { await session.stop() }
+        }
     }
 
     private func networkChanged() {

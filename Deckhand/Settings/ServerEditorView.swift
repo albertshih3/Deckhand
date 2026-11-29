@@ -46,7 +46,7 @@ struct ServerEditorView: View {
             Section {
                 TextField("Home Address", text: $draft.localAddress, prompt: Text("192.168.1.10:5001"))
                     .urlEntry()
-                if draft.hasLocal && draft.hasRemote {
+                if draft.hasLocal && draft.hasRemote && AppCapabilities.wifiRules {
                     ForEach(draft.wifiNames, id: \.self) { Label($0, systemImage: "wifi") }
                         .onDelete { draft.wifiNames.remove(atOffsets: $0) }
                     Button("Add Current Wi-Fi Network", systemImage: "plus.circle") {
@@ -59,7 +59,9 @@ struct ServerEditorView: View {
                 if let wifiMessage {
                     Text(wifiMessage).foregroundStyle(.orange)
                 } else if draft.hasLocal && draft.hasRemote {
-                    Text("On these Wi-Fi networks Deckhand uses your home address. Without any, it checks whether the home address answers.")
+                    Text(AppCapabilities.wifiRules
+                         ? "On these Wi-Fi networks Deckhand uses your home address. Without any, it checks whether the home address answers."
+                         : "Deckhand uses your home address whenever it answers, and the remote address otherwise.")
                 }
             }
 

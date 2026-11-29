@@ -42,6 +42,13 @@ public actor MockDockge {
     private var connections: [UUID: MockDockgeTransport] = [:]
     private var authenticated: Set<UUID> = []
     private var terminalBuffers: [String: String] = [:]
+    /// Connections subscribed to each stack's combined log terminal, with the ticker feeding them.
+    private var logSubscriptions: [String: Set<UUID>] = [:]
+    private var logTickers: [String: Task<Void, Never>] = [:]
+    /// Interval between simulated log lines.
+    public var logInterval: Duration = .seconds(2)
+    /// Every `leaveCombinedTerminal` received (stack names), for assertions.
+    public private(set) var leftLogs: [String] = []
     public private(set) var connectionCount = 0
     /// Every Socket.IO event name received, in order (for assertions).
     public private(set) var receivedEvents: [String] = []
@@ -94,7 +101,13 @@ public actor MockDockge {
     func remove(_ id: UUID) {
         connections[id] = nil
         authenticated.remove(id)
+        for stack in logSubscriptions.keys { unsubscribeLogs(stack, id) }
     }
+
+    public func setLogInterval(_ interval: Duration) { logInterval = interval }
+
+    /// Who is currently subscribed to `stack`'s logs.
+    public func logSubscribers(_ stack: String) -> Int { logSubscriptions[stack]?.count ?? 0 }
 
     func receive(_ text: String, from id: UUID) async {
         guard let transport = connections[id] else { return }
@@ -177,6 +190,8 @@ public actor MockDockge {
 
         case "getStack":
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
+            // Like Dockge: fetching a managed stack joins its combined log terminal.
+            if stack.isManagedByDockge { subscribeLogs(name, id) }
             await ack(["ok": true, "stack": Self.json(stack, detail: true)])
 
         case "saveStack", "deployStack":
@@ -235,6 +250,8 @@ public actor MockDockge {
             await ack(["ok": true, "buffer": .string(terminalBuffers[name] ?? "")])
 
         case "leaveCombinedTerminal":
+            leftLogs.append(name)
+            unsubscribeLogs(name, id)
             await ack(["ok": true])
 
         default:
@@ -299,6 +316,53 @@ public actor MockDockge {
 
     private func finishTerminal(_ terminal: String, exitCode: Int, to id: UUID) async {
         await emitAgent(to: id, "terminalExit", [.string(terminal), .number(Double(exitCode))])
+    }
+
+    // MARK: Logs
+
+    private func subscribeLogs(_ stack: String, _ id: UUID) {
+        let terminal = TerminalName.combined(.local(stack))
+        if terminalBuffers[terminal] == nil {
+            terminalBuffers[terminal] = (0..<6).map { logLine(stack, index: $0) + "\r\n" }.joined()
+        }
+        logSubscriptions[stack, default: []].insert(id)
+        guard logTickers[stack] == nil else { return }
+        logTickers[stack] = Task { [weak self] in
+            var index = 6
+            while !Task.isCancelled {
+                guard let interval = await self?.logInterval else { return }
+                try? await Task.sleep(for: interval)
+                guard let self, !Task.isCancelled else { return }
+                await self.emitLog(stack, index: index)
+                index += 1
+            }
+        }
+    }
+
+    private func unsubscribeLogs(_ stack: String, _ id: UUID) {
+        logSubscriptions[stack]?.remove(id)
+        if logSubscriptions[stack]?.isEmpty == true {
+            logSubscriptions[stack] = nil
+            logTickers.removeValue(forKey: stack)?.cancel()
+        }
+    }
+
+    private func emitLog(_ stack: String, index: Int) async {
+        guard stacks[stack]?.status == .running else { return }
+        let line = logLine(stack, index: index) + "\r\n"
+        let terminal = TerminalName.combined(.local(stack))
+        terminalBuffers[terminal, default: ""] += line
+        for id in logSubscriptions[stack] ?? [] {
+            await emitAgent(to: id, "terminalWrite", [.string(terminal), .string(line)])
+        }
+    }
+
+    private func logLine(_ stack: String, index: Int) -> String {
+        let services = stacks[stack].map { Self.serviceNames(in: $0.composeYAML) } ?? []
+        let service = services.isEmpty ? "web" : services[index % services.count]
+        let messages = ["Listening on port 8080", "GET /api/health 200 3ms", "Cache warmed (128 entries)",
+                        "Scheduled job finished in 412ms", "GET / 200 12ms", "Connected to database"]
+        return "\(stack)-\(service)-1  | \(messages[index % messages.count])"
     }
 
     // MARK: Pushes

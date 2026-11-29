@@ -26,6 +26,15 @@ import DockgeMock
         return condition()
     }
 
+    func untilAsync(_ condition: () async -> Bool, timeout: Duration = .seconds(3)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
     @Test func withoutTokenAsksForLoginThenConnects() async throws {
         let server = MockDockge.demo(actionDuration: .milliseconds(20))
         let secrets = InMemorySecretStore()
@@ -189,6 +198,47 @@ import DockgeMock
         #expect(session.phase == .stopped)
         try await Task.sleep(for: .milliseconds(100))
         #expect(await server.openConnections == 0)
+    }
+
+    @Test func stackDetailDoesNotLeaveLogsStreaming() async throws {
+        let server = MockDockge.demo()
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+
+        let detail = try await session.stackDetail(.local("immich"))
+        #expect(detail.composeYAML.contains("immich-server"))
+        #expect(await untilAsync { await server.logSubscribers("immich") == 0 })
+        #expect(await server.leftLogs == ["immich"])
+    }
+
+    @Test func logsAreReferenceCounted() async throws {
+        let server = MockDockge.demo()
+        await server.setLogInterval(.milliseconds(30))
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+        let ref = StackRef.local("jellyfin")
+
+        let lines = session.terminal(TerminalName.combined(ref))
+        let buffer = try await session.openLogs(ref)
+        #expect(buffer.contains("jellyfin-jellyfin-1  |"))
+
+        // A detail refresh while logs are open must not unsubscribe them.
+        _ = try await session.stackDetail(ref)
+        #expect(session.isHoldingLogs(ref))
+        #expect(await server.leftLogs.isEmpty)
+
+        var iterator = lines.makeAsyncIterator()
+        guard case .output(let line)? = await iterator.next() else { Issue.record("no live log line"); return }
+        #expect(line.hasPrefix("jellyfin-"))
+
+        _ = try await session.openLogs(ref)
+        await session.closeLogs(ref)
+        #expect(await server.leftLogs.isEmpty)
+        await session.closeLogs(ref)
+        #expect(await server.leftLogs == ["jellyfin"])
+        #expect(!session.isHoldingLogs(ref))
     }
 
     @Test func mockRuntimeSessionConnects() async throws {

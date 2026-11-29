@@ -205,6 +205,14 @@ Notes:
 15. `feat(app): stack detail with services and stats`
 
 ### M4 — App: act & watch
+
+> **As built:**
+> - **Background actions.** Every stack action runs as a `BGContinuedProcessingTask` (`net.hackfoundry.Deckhand.action.<id>`, wildcard in `BGTaskSchedulerPermittedIdentifiers`). Progress comes from compose output, and the subtitle shows the latest line. When the system won't run the task, `beginBackgroundTask` (~30 s) takes over. Servers with an action in flight stay connected in the background and disconnect when it finishes.
+> - **Notifications.** A local notification on completion while backgrounded: success, failure with Dockge's message, or "still running" when the connection dropped. Tapping one opens the action's output in Activity. Permission is asked on the first action.
+> - **Logs.** Live logs (`LogBuffer`: ANSI stripped, sources parsed) with a service filter, search, pause with a "N new lines" pill, and share. `ServerSession.openLogs`/`closeLogs` reference-count Dockge's log subscription, and `stackDetail` unsubscribes the side effect of `getStack`.
+> - **`DECKHAND_CAPABILITIES`** (default `NO`) gates the iCloud / Push / Wi-Fi-info entitlements so free Personal Teams can build. The app hides iCloud sync and Wi-Fi rules when it's off. See CONTRIBUTING.md › Running on your iPhone.
+> - The simulator has no BGTaskScheduler; continuation and notifications need on-device testing.
+
 16. `feat(app): stack and service actions with live progress output`
 17. `feat(kit): ActionCoordinator with BGContinuedProcessingTask and notifications`
 18. `feat(app): streaming stack logs with service filter`
@@ -225,6 +233,7 @@ Notes:
 ## 7. Later phases (planned, not designed in detail)
 
 ### v1.x
+- Customizable stack rows (choose what the second line shows: service count, main image, uptime…). The default stays name + status dot.
 - YAML syntax highlighting in the editor.
 - Interactive container shell (`interactiveTerminal`), likely using SwiftTerm.
 - Composerize (`docker run` → compose).

@@ -3,9 +3,11 @@ import DeckhandKit
 
 struct ActivityView: View {
     @Environment(ActionCenter.self) private var actions
+    @Environment(AppModel.self) private var model
+    @State private var path: [ActionCenter.Activity.ID] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if !actions.running.isEmpty {
                     Section("In Progress") {
@@ -31,6 +33,8 @@ struct ActivityView: View {
             }
             .navigationTitle("Activity")
             .navigationDestination(for: ActionCenter.Activity.ID.self) { ActivityDetailView(activityID: $0) }
+            .onAppear(perform: openRequestedActivity)
+            .onChange(of: model.openActivityRequest) { openRequestedActivity() }
             .toolbar {
                 if !actions.finished.isEmpty {
                     ToolbarItem(placement: .trailingAction) {
@@ -39,6 +43,15 @@ struct ActivityView: View {
                 }
             }
         }
+    }
+}
+
+extension ActivityView {
+    /// Opens the activity a tapped notification points at.
+    fileprivate func openRequestedActivity() {
+        guard let id = model.openActivityRequest else { return }
+        model.openActivityRequest = nil
+        if actions.activity(id: id) != nil { path = [id] }
     }
 }
 
