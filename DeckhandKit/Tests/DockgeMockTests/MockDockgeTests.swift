@@ -1,0 +1,149 @@
+import Foundation
+import Testing
+import DockgeClient
+@testable import DockgeMock
+
+@Suite struct MockDockgeTests {
+    let endpoint = DockgeEndpoint(url: URL(string: "http://mock.local:5001")!)
+
+    func connection(to server: MockDockge) -> DockgeConnection {
+        DockgeConnection(endpoint: endpoint, transport: server.makeTransport())
+    }
+
+    @Test func loginThenStackListArrives() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        let connection = connection(to: server)
+        try await connection.connect()
+        #expect(try await connection.login(username: "demo", password: "demo") == .loggedIn(token: "mock-token:demo:0"))
+
+        for await event in connection.events {
+            if case .stackList(_, let stacks) = event {
+                #expect(stacks.map(\.name) == ["homepage", "immich", "jellyfin", "paperless", "uptime-kuma"])
+                break
+            }
+        }
+        #expect(await connection.serverInfo?.version == Dockge.supportedVersion)
+    }
+
+    @Test func agentCallsBeforeLoginGetNoAck() async throws {
+        let server = MockDockge()
+        let connection = connection(to: server)
+        try await connection.connect()
+        // The client fails fast locally; the mock never sees the call.
+        await #expect(throws: DockgeError.notAuthenticated) { try await connection.requestStackList() }
+        #expect(await server.receivedEvents.isEmpty)
+    }
+
+    @Test func twoFactorFlow() async throws {
+        let server = MockDockge(twoFactorCode: "123456")
+        let connection = connection(to: server)
+        try await connection.connect()
+        #expect(try await connection.login(username: "admin", password: "password") == .twoFactorRequired)
+        await #expect(throws: DockgeError.authenticationFailed("authInvalidToken")) {
+            try await connection.login(username: "admin", password: "password", twoFactorCode: "000000")
+        }
+        guard case .loggedIn = try await connection.login(username: "admin", password: "password", twoFactorCode: "123456") else {
+            Issue.record("expected login")
+            return
+        }
+    }
+
+    @Test func revokedTokensAreRejected() async throws {
+        let server = MockDockge()
+        let first = connection(to: server)
+        try await first.connect()
+        guard case .loggedIn(let token) = try await first.login(username: "admin", password: "password") else { return }
+        await server.revokeTokens()
+
+        let second = connection(to: server)
+        try await second.connect()
+        await #expect(throws: DockgeError.self) { try await second.loginByToken(token) }
+    }
+
+    @Test func stackLifecycle() async throws {
+        let server = MockDockge(actionDuration: .milliseconds(20))
+        let connection = connection(to: server)
+        try await connection.connect()
+        _ = try await connection.login(username: "admin", password: "password")
+        let ref = StackRef.local("web")
+        let yaml = "services:\n  web:\n    image: nginx:alpine\n  cache:\n    image: redis\n"
+
+        try await connection.deployStack(ref, composeYAML: yaml, composeENV: "A=1", isNew: true)
+        #expect(await server.stacks["web"]?.status == .running)
+        #expect(try await connection.serviceStatus(ref) == ["web": [ServiceContainerStatus(status: "running")], "cache": [ServiceContainerStatus(status: "running")]])
+
+        let output = try await connection.terminalBuffer(TerminalName.compose(ref))
+        #expect(output.contains("docker compose up"))
+
+        try await connection.stopStack(ref)
+        #expect(await server.stacks["web"]?.status == .exited)
+        try await connection.updateStack(ref) // pulls only: stays exited
+        #expect(await server.stacks["web"]?.status == .exited)
+        try await connection.startStack(ref)
+        try await connection.updateStack(ref)
+        #expect(await server.stacks["web"]?.status == .running)
+
+        await #expect(throws: DockgeError.server("Stack name already exists")) {
+            try await connection.saveStack(ref, composeYAML: yaml, composeENV: "", isNew: true)
+        }
+        try await connection.saveStack(ref, composeYAML: yaml, composeENV: "A=2", isNew: false)
+        #expect(try await connection.stack(ref).composeENV == "A=2")
+
+        try await connection.downStack(ref)
+        #expect(await server.stacks["web"]?.status == .createdFile)
+        try await connection.deleteStack(ref)
+        #expect(await server.stacks["web"] == nil)
+    }
+
+    @Test func failingActionReportsErrorAndOutput() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        await server.setFailing("jellyfin")
+        let connection = connection(to: server)
+        try await connection.connect()
+        _ = try await connection.login(username: "demo", password: "demo")
+        await #expect(throws: DockgeError.self) { try await connection.updateStack(.local("jellyfin")) }
+        #expect(try await connection.terminalBuffer(TerminalName.compose(.local("jellyfin"))).contains("simulated failure"))
+    }
+
+    @Test func newerVersionEnablesServiceActionsAndStats() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        await server.setVersion("1.6.0")
+        let connection = connection(to: server)
+        try await connection.connect()
+        _ = try await connection.login(username: "demo", password: "demo")
+        #expect(await eventually { await connection.capabilities.serviceActions })
+        try await connection.restartService(.local("jellyfin"), service: "jellyfin")
+        #expect(try await connection.dockerStats()["jellyfin-jellyfin-1"]?.cpuPercent == 1.25)
+        #expect(try await connection.serviceStatus(.local("jellyfin"))["jellyfin"]?.first?.name == "jellyfin-jellyfin-1")
+    }
+
+    @Test func droppingConnectionsEndsEventStreams() async throws {
+        let server = MockDockge()
+        let connection = connection(to: server)
+        try await connection.connect()
+        await server.dropAllConnections()
+        var iterator = connection.events.makeAsyncIterator()
+        while let _ = await iterator.next() {}
+        #expect(await connection.state == .closed)
+    }
+
+    @Test func unreachableServerFailsToConnect() async {
+        let server = MockDockge()
+        await server.setReachable(false)
+        await #expect(throws: DockgeError.self) { try await connection(to: server).connect() }
+    }
+
+    @Test func parsesServiceNames() {
+        let yaml = "version: '3'\nservices:\n  web:\n    image: x\n    ports:\n      - 80:80\n  # comment\n  db:\n    image: y\nvolumes:\n  data:\n"
+        #expect(MockDockge.serviceNames(in: yaml) == ["web", "db"])
+    }
+}
+
+func eventually(timeout: Duration = .seconds(2), _ condition: @Sendable () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
+}

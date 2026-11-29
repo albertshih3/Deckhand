@@ -38,7 +38,7 @@ public enum StackStatus: Int, Sendable, Hashable, Codable {
 }
 
 /// An entry in Dockge's stack list.
-public struct StackSummary: Sendable, Hashable, Decodable {
+public struct StackSummary: Sendable, Hashable, Codable {
     public var name: String
     public var status: StackStatus
     public var isManagedByDockge: Bool
@@ -65,6 +65,15 @@ public struct StackSummary: Sendable, Hashable, Decodable {
         isManagedByDockge = (try? c.decode(Bool.self, forKey: .isManagedByDockge)) ?? true
         composeFileName = (try? c.decode(String.self, forKey: .composeFileName)) ?? "compose.yaml"
         agent = (try? c.decode(String.self, forKey: .endpoint)) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(status, forKey: .status)
+        try c.encode(isManagedByDockge, forKey: .isManagedByDockge)
+        try c.encode(composeFileName, forKey: .composeFileName)
+        try c.encode(agent, forKey: .endpoint)
     }
 }
 
