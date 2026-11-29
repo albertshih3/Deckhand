@@ -1,21 +1,18 @@
-//
-//  ContentView.swift
-//  Deckhand Watch App
-//
-//  Created by Albert Shih on 11/28/26.
-//
-
 import SwiftUI
 
+/// v1 placeholder until the watch app (stack list and quick actions) arrives in v1.x.
 struct ContentView: View {
     var body: some View {
-        VStack {
-            Image(systemName: "globe")
-                .imageScale(.large)
-                .foregroundStyle(.tint)
-            Text("Hello, world!")
+        ContentUnavailableView {
+            Label {
+                Text("Deckhand")
+            } icon: {
+                Image(systemName: "shippingbox.fill")
+                    .foregroundStyle(.tint)
+            }
+        } description: {
+            Text("Coming soon to Apple Watch.")
         }
-        .padding()
     }
 }
 
