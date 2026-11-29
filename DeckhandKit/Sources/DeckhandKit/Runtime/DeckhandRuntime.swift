@@ -36,6 +36,10 @@ public enum DeckhandRuntime {
         if mockIsSlow {
             Task { await server.setSlowness(.seconds(3)) }
         }
+        // Launch with `-DeckhandMockDropStackReply` to lose the first stack detail reply.
+        if ProcessInfo.processInfo.arguments.contains("-DeckhandMockDropStackReply") {
+            Task { await server.setDropsNextStackReply() }
+        }
         if mockHasAgents {
             Task {
                 await server.addAgent(endpoint: "nas.local:5001", name: "NAS", stacks: [
