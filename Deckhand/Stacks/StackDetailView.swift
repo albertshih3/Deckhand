@@ -7,6 +7,7 @@ struct StackDetailView: View {
     let ref: StackRef
     let onDeleted: () -> Void
 
+    @Environment(AppModel.self) private var model
     @Environment(ActionCenter.self) private var actions
     @Environment(FavoritesStore.self) private var favorites
     @State private var detail: StackDetail?
@@ -59,9 +60,17 @@ struct StackDetailView: View {
                     }
 
                     ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
+                                    updatedServices: Set(model.updates.updates(for: ref, server: session.id).map(\.service)),
                                     host: session.resolution?.endpoint.url.host(),
                                     canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
                         runService(action, service)
+                    }
+
+                    let notes = model.updates.releaseNotes(for: ref, server: session.id)
+                    if !notes.isEmpty {
+                        Section("Release Notes") {
+                            ForEach(notes) { ReleaseNoteRow(note: $0) }
+                        }
                     }
 
                     if summary?.isManagedByDockge ?? true {
@@ -476,6 +485,8 @@ private struct ServicesSection: View {
     let statuses: [String: [ServiceContainerStatus]]
     let stats: [String: ContainerStats]
     let stackName: String
+    /// Services whose image has a newer build.
+    let updatedServices: Set<String>
     /// The server's host name, for opening published ports.
     let host: String?
     /// Per-service start/stop/restart; only Dockge versions newer than 1.5.0 support it.
@@ -495,6 +506,7 @@ private struct ServicesSection: View {
                         host: host,
                         state: ServiceState(raw: statuses[name]?.first?.status ?? ""),
                         stats: stats(for: name),
+                        hasUpdate: updatedServices.contains(name),
                         canControl: canControl
                     ) { perform(name, $0) }
                 }
@@ -522,6 +534,7 @@ private struct ServiceRow: View {
     let host: String?
     let state: ServiceState
     let stats: ContainerStats?
+    var hasUpdate = false
     let canControl: Bool
     let perform: (StackAction) -> Void
 
@@ -536,6 +549,11 @@ private struct ServiceRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                }
+                if hasUpdate {
+                    Label("Update Available", systemImage: "arrow.down.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
                 }
                 if !ports.isEmpty {
                     Text(ports.map(\.description).joined(separator: ", "))

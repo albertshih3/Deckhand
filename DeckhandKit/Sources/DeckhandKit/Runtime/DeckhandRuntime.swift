@@ -74,6 +74,29 @@ public enum DeckhandRuntime {
         .mock(makeDemoServer(), secrets: secrets)
     }
 
+    /// The update checker: live registries and GitHub, or the demo registry in mock mode.
+    @MainActor
+    public static func makeUpdateChecker() -> UpdateChecker {
+        isMockMode ? makeDemoUpdateChecker() : UpdateChecker(source: LiveImageUpdateSource(), baselines: FileUpdateBaselineStore.standard())
+    }
+
+    /// The demo registry, with immich and jellyfin outdated.
+    @MainActor
+    public static func makeDemoUpdateChecker() -> UpdateChecker {
+        UpdateChecker(source: MockImageRegistry.demo(), baselines: InMemoryUpdateBaselineStore(demoBaselines(server: mockServer.id)))
+    }
+
+    /// Baselines that make the demo's immich and jellyfin images look outdated.
+    public static func demoBaselines(server: UUID) -> [String: String] {
+        let stacks = ["ghcr.io/immich-app/immich-server:release": "immich", "ghcr.io/immich-app/immich-machine-learning:release": "immich", "jellyfin/jellyfin:latest": "jellyfin"]
+        var baselines: [String: String] = [:]
+        for image in MockImageRegistry.demoOutdatedImages {
+            guard let reference = ImageReference(image), let stack = stacks[image] else { continue }
+            baselines[UpdateChecker.baselineKey(server: server, ref: .local(stack), image: reference)] = MockImageRegistry.digest("old " + image)
+        }
+        return baselines
+    }
+
     /// A session for `mockServer` backed by `MockDockge.demo()` (log in with demo / demo).
     @MainActor
     public static func makeMockSession(loggedIn: Bool = !mockStartsLoggedOut, server: MockDockge = makeDemoServer()) -> ServerSession {
