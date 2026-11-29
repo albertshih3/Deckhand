@@ -334,6 +334,13 @@ Notes:
 > - **Activity history** is saved (last 50, output trimmed) in Application Support. Actions that were interrupted, or running when Deckhand quit, are checked after reconnecting: once the compose output stops changing, the stack's status decides success, failure or "Result unknown".
 > - **Server setup** is one screen: Server Name + Server URL grouped, Cloudflare Access, and a Local IP toggle revealing Local IP and Wi-Fi SSID. (Reading the SSID needs the Wi-Fi capability; without it Deckhand checks whether the local IP answers.)
 
+## 14. First load on a slow server (2026-11-29)
+
+> **As built:**
+> - `ServerSession.hasReceivedStackList` is false from login until Dockge's first stack list arrives (building it can take seconds). Until then the stack list shows a spinner instead of "No Stacks".
+> - Stack detail shows a spinner until its first load finishes. If that load is interrupted (the connection changed, or the server is still listing stacks), it retries after a second and again when the stack list arrives, instead of leaving an empty screen until pull to refresh.
+> - The demo server can simulate this with `-DeckhandMockSlow` (3 s for the stack list and each `getStack`).
+
 ## 12. Still open
 
 - Telemetry / crash reporting: none in v1; revisit before a public release.

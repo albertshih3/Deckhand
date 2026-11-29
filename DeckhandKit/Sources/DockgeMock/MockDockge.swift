@@ -56,6 +56,8 @@ public actor MockDockge {
     private var logTickers: [String: Task<Void, Never>] = [:]
     /// Interval between simulated log lines.
     public var logInterval: Duration = .seconds(2)
+    /// How long the stack list after login and stack replies take, like a busy server.
+    public private(set) var slowness: Duration = .zero
     /// Every `leaveCombinedTerminal` received (stack names), for assertions.
     public private(set) var leftLogs: [String] = []
     public private(set) var connectionCount = 0
@@ -122,6 +124,7 @@ public actor MockDockge {
     }
 
     public func setLogInterval(_ interval: Duration) { logInterval = interval }
+    public func setSlowness(_ delay: Duration) { slowness = delay }
 
     /// Who is currently subscribed to `stack`'s logs.
     public func logSubscribers(_ stack: String) -> Int { logSubscriptions[stack]?.count ?? 0 }
@@ -207,6 +210,7 @@ public actor MockDockge {
             await sendStackList()
 
         case "getStack":
+            if slowness > .zero { try? await Task.sleep(for: slowness) }
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
             // Like Dockge: fetching a managed stack joins its combined log terminal.
             if stack.isManagedByDockge, agent.isEmpty { subscribeLogs(name, id) }
@@ -424,7 +428,16 @@ public actor MockDockge {
             agentList[endpoint] = ["url": .string("http://\(endpoint)"), "username": "admin", "endpoint": .string(endpoint), "name": .string(name), "updatedName": .string(name)]
         }
         await emit(to: id, "agentList", [["ok": true, "agentList": .object(agentList)]])
-        await sendStackList()
+        if slowness > .zero {
+            // Dockge builds the list with `docker compose ls`, which can take a while.
+            let delay = slowness
+            Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                await self?.sendStackList()
+            }
+        } else {
+            await sendStackList()
+        }
     }
 
     /// Like Dockge's `sendStackList`: every logged-in connection gets the list.

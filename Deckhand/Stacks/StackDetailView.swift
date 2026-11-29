@@ -23,94 +23,104 @@ struct StackDetailView: View {
     /// Bumped by every load; only the newest load's result is applied.
     @State private var loadGeneration = 0
     @State private var commandRelay = StackCommandRelay()
+    /// Bumped when the first load was interrupted; loads again shortly.
+    @State private var retryRequest = 0
 
     var body: some View {
-        List {
-            // The header lives in a section header, not a row: rows are clipped to the
-            // section's rounded corners, which cut off the status symbol and the tiles' shadows.
-            Section {
-            } header: {
-                ActionTiles(status: status, isBusy: runningAction != nil, isConnected: session.isConnected) { action in
-                    if action == .stop { confirmStop = true } else { run(action) }
-                }
-                .confirmationDialog("Stop \(ref.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
-                    Button("Stop", role: .destructive) { run(.stop) }
-                }
-                .textCase(nil)
-                .foregroundStyle(.primary)
-                .padding(.bottom, 8)
-            }
-
-            if let activity = currentActivity {
-                Section("In Progress") {
-                    NavigationLink {
-                        ActivityDetailView(activityID: activity.id)
-                    } label: {
-                        ActivityProgressRow(action: activity.action, status: activity.status, fraction: activity.progress.fraction)
+        Group {
+            if isLoadingFirstTime {
+                // An empty list keeps the grouped background behind the spinner.
+                List {}
+                    .overlay { ProgressView() }
+            } else {
+                List {
+                    // The header lives in a section header, not a row: rows are clipped to the
+                    // section's rounded corners, which cut off the status symbol and the tiles' shadows.
+                    Section {
+                    } header: {
+                        ActionTiles(status: status, isBusy: runningAction != nil, isConnected: session.isConnected) { action in
+                            if action == .stop { confirmStop = true } else { run(action) }
+                        }
+                        .confirmationDialog("Stop \(ref.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
+                            Button("Stop", role: .destructive) { run(.stop) }
+                        }
+                        .textCase(nil)
+                        .foregroundStyle(.primary)
+                        .padding(.bottom, 8)
                     }
-                }
-            }
 
-            ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
-                            host: session.resolution?.endpoint.url.host(),
-                            canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
-                runService(action, service)
-            }
-
-            if summary?.isManagedByDockge ?? true {
-                Section {
-                    NavigationLink {
-                        LogsView(session: session, ref: ref)
-                    } label: {
-                        Label("Logs", systemImage: "text.alignleft")
-                    }
-                    .disabled(!session.isConnected)
-                }
-            }
-
-            if let detail {
-                Section("Configuration") {
-                    NavigationLink {
-                        ComposeFileView(title: detail.summary.composeFileName, text: detail.composeYAML)
-                    } label: {
-                        LabeledContent {
-                            Text("^[\(overview.services.count) service](inflect: true)")
-                        } label: {
-                            Label(detail.summary.composeFileName, systemImage: "doc.text")
+                    if let activity = currentActivity {
+                        Section("In Progress") {
+                            NavigationLink {
+                                ActivityDetailView(activityID: activity.id)
+                            } label: {
+                                ActivityProgressRow(action: activity.action, status: activity.status, fraction: activity.progress.fraction)
+                            }
                         }
                     }
-                    NavigationLink {
-                        EnvFileView(text: detail.composeENV)
-                    } label: {
-                        LabeledContent {
-                            Text("^[\(EnvFile(detail.composeENV).variables.count) variable](inflect: true)")
-                        } label: {
-                            Label(".env", systemImage: "list.bullet.rectangle")
+
+                    ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
+                                    host: session.resolution?.endpoint.url.host(),
+                                    canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
+                        runService(action, service)
+                    }
+
+                    if summary?.isManagedByDockge ?? true {
+                        Section {
+                            NavigationLink {
+                                LogsView(session: session, ref: ref)
+                            } label: {
+                                Label("Logs", systemImage: "text.alignleft")
+                            }
+                            .disabled(!session.isConnected)
                         }
                     }
-                    Button("Edit Configuration", systemImage: "pencil") { editing = EditRequest(file: .compose) }
-                        .disabled(!canEdit)
-                }
-            }
 
-            if let loadError {
-                Section {
-                    Label(loadError, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
-            }
-
-            Section {
-                RowButton("Stop and Remove Containers", role: .destructive) { confirmDown = true }
-                    .disabled(runningAction != nil || !session.isConnected || status == .createdFile)
-                    // Anchored to the button, so the dialog points at what was tapped.
-                    .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
-                        Button("Stop and Remove", role: .destructive) { run(.down) }
-                    } message: {
-                        Text("The stack's files are kept, so you can deploy it again later.")
+                    if let detail {
+                        Section("Configuration") {
+                            NavigationLink {
+                                ComposeFileView(title: detail.summary.composeFileName, text: detail.composeYAML)
+                            } label: {
+                                LabeledContent {
+                                    Text("^[\(overview.services.count) service](inflect: true)")
+                                } label: {
+                                    Label(detail.summary.composeFileName, systemImage: "doc.text")
+                                }
+                            }
+                            NavigationLink {
+                                EnvFileView(text: detail.composeENV)
+                            } label: {
+                                LabeledContent {
+                                    Text("^[\(EnvFile(detail.composeENV).variables.count) variable](inflect: true)")
+                                } label: {
+                                    Label(".env", systemImage: "list.bullet.rectangle")
+                                }
+                            }
+                            Button("Edit Configuration", systemImage: "pencil") { editing = EditRequest(file: .compose) }
+                                .disabled(!canEdit)
+                        }
                     }
-                RowButton("Delete Stack", role: .destructive) { confirmDelete = true }
-                    .disabled(runningAction != nil || !session.isConnected)
+
+                    if let loadError {
+                        Section {
+                            Label(loadError, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    Section {
+                        RowButton("Stop and Remove Containers", role: .destructive) { confirmDown = true }
+                            .disabled(runningAction != nil || !session.isConnected || status == .createdFile)
+                            // Anchored to the button, so the dialog points at what was tapped.
+                            .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
+                                Button("Stop and Remove", role: .destructive) { run(.down) }
+                            } message: {
+                                Text("The stack's files are kept, so you can deploy it again later.")
+                            }
+                        RowButton("Delete Stack", role: .destructive) { confirmDelete = true }
+                            .disabled(runningAction != nil || !session.isConnected)
+                    }
+                }
             }
         }
         .groupedListStyle()
@@ -184,6 +194,15 @@ struct StackDetailView: View {
         }
         #endif
         .task { await load() }
+        .task(id: retryRequest) {
+            guard retryRequest > 0 else { return }
+            try? await Task.sleep(for: .seconds(1))
+            await load()
+        }
+        // A server that's still building its stack list may not know the stack yet.
+        .onChange(of: session.hasReceivedStackList) { _, received in
+            if received, detail == nil { Task { await load() } }
+        }
         // Reload when the status or connection changes, without cancelling a load in flight
         // (a cancelled getStack would surface as an error and skip unsubscribing from logs).
         .onChange(of: LoadKey(status: status, connected: session.isConnected)) {
@@ -242,8 +261,19 @@ struct StackDetailView: View {
     }
     private var isPinned: Bool { favorites.isPinned(ref, server: session.id) }
 
+    /// Until the first load finishes, show a spinner instead of an empty screen. Not when
+    /// offline or signed out: then there's nothing to wait for.
+    private var isLoadingFirstTime: Bool {
+        guard detail == nil, loadError == nil else { return false }
+        switch session.phase {
+        case .idle, .connecting, .connected: return true
+        default: return false
+        }
+    }
+
     /// Under the stack's name: what it's doing, or its status.
     private var headerSubtitle: String {
+        if isLoadingFirstTime, summary == nil { return "" }
         var text = runningAction?.progressTitle ?? status.title(health: session.health[ref])
         if summary?.isManagedByDockge == false { text += " · " + String(localized: "Not managed by Dockge") }
         return text
@@ -274,8 +304,23 @@ struct StackDetailView: View {
             loadError = nil
         } catch {
             // Leaving the screen or a newer load isn't a failure; keep what's shown.
-            guard !Self.isCancellation(error), !Task.isCancelled, generation == loadGeneration else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            if detail == nil, Self.isTransient(error) || !session.hasReceivedStackList {
+                // The connection changed under the first load, or the server is still
+                // listing its stacks: try again rather than leave the screen empty.
+                retryRequest += 1
+                return
+            }
+            guard !Self.isCancellation(error) else { return }
             loadError = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private static func isTransient(_ error: any Error) -> Bool {
+        if isCancellation(error) { return true }
+        switch error as? DockgeError {
+        case .notConnected, .disconnected, .timeout, .heartbeatTimeout: return true
+        default: return false
         }
     }
 

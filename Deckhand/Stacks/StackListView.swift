@@ -226,6 +226,8 @@ struct StackListView: View {
                 ProgressView("Connecting…")
             case .needsLogin:
                 EmptyView()
+            case .connected where !session.hasReceivedStackList:
+                ProgressView()
             case .connected:
                 ContentUnavailableView {
                     Label("No Stacks", systemImage: "shippingbox")
