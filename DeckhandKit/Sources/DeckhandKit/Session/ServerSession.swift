@@ -96,6 +96,9 @@ public final class ServerSession: Identifiable {
     public private(set) var lastUpdated: Date?
     /// True while showing the cached snapshot rather than live data.
     public private(set) var isShowingSnapshot = false
+    /// Whether this connection has received the stack list yet. Dockge sends it after
+    /// login, but building it can take a few seconds on a busy server.
+    public private(set) var hasReceivedStackList = false
     /// How many services are up in each running stack, refreshed after every stack list.
     /// Dockge reports a stack as running when any container runs; this tells partial apart.
     public private(set) var health: [StackRef: StackHealth] = [:]
@@ -356,6 +359,7 @@ public final class ServerSession: Identifiable {
         }
         try Task.checkCancellation()
 
+        hasReceivedStackList = false
         phase = .connected(resolution)
         for await event in connection.events {
             apply(event, from: connection)
@@ -383,6 +387,7 @@ public final class ServerSession: Identifiable {
         switch event {
         case .stackList(let agent, let stacks):
             stacksByAgent[agent] = stacks
+            hasReceivedStackList = true
             scheduleHealthRefresh()
             lastUpdated = dependencies.now()
             isShowingSnapshot = false

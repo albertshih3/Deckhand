@@ -28,8 +28,14 @@ public enum DeckhandRuntime {
     /// Launch with `-DeckhandMockAgents` to add a remote Dockge agent to the demo.
     public static var mockHasAgents: Bool { ProcessInfo.processInfo.arguments.contains("-DeckhandMockAgents") }
 
+    /// Launch with `-DeckhandMockSlow` to make the demo server answer slowly (3 s).
+    public static var mockIsSlow: Bool { ProcessInfo.processInfo.arguments.contains("-DeckhandMockSlow") }
+
     public static func makeDemoServer() -> MockDockge {
         let server = MockDockge.demo(version: mockVersion)
+        if mockIsSlow {
+            Task { await server.setSlowness(.seconds(3)) }
+        }
         if mockHasAgents {
             Task {
                 await server.addAgent(endpoint: "nas.local:5001", name: "NAS", stacks: [
