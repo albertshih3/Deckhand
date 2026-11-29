@@ -1,0 +1,142 @@
+import XCTest
+
+/// End-to-end smoke flows against the in-memory demo Dockge (`-DeckhandMock`).
+/// They run in the `ui-tests` CI job on promotion PRs.
+final class SmokeTests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    // MARK: Flows
+
+    @MainActor
+    func testAddServer() throws {
+        let app = launch()
+        app.buttons["Demo Options"].tap()
+        app.buttons["Connect Your Server"].tap()
+
+        let name = app.textFields["Server Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Lab")
+        let url = app.textFields["Server URL"]
+        url.tap()
+        url.typeText("http://lab.local:5001")
+        app.buttons["Continue"].tap()
+
+        // Connection test (against the demo server), then save.
+        let save = app.buttons["Continue"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        XCTAssertTrue(wait(for: save, isEnabled: true, timeout: 10))
+        save.tap()
+
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 5))
+        username.tap()
+        username.typeText("demo")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("demo")
+        app.buttons["Sign In"].tap()
+
+        let start = app.buttons["Start Using Deckhand"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+
+        // The demo is replaced by the new server and its stacks.
+        XCTAssertTrue(app.navigationBars["Lab"].waitForExistence(timeout: 10))
+        XCTAssertTrue(stackRow("immich", in: app).waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Exploring the Demo"].exists)
+    }
+
+    @MainActor
+    func testStackListAndSearch() throws {
+        let app = launch()
+        for name in ["immich", "jellyfin", "uptime-kuma", "paperless", "homepage"] {
+            XCTAssertTrue(stackRow(name, in: app).waitForExistence(timeout: 10), "\(name) is missing")
+        }
+        XCTAssertTrue(app.staticTexts["Running"].exists, "No Running section")
+        XCTAssertTrue(app.staticTexts["Stopped"].exists, "No Stopped section")
+
+        // The search field sits above the list until you pull down.
+        let search = app.searchFields.firstMatch
+        if !search.waitForExistence(timeout: 2) { stackRow("immich", in: app).swipeDown() }
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "No search field")
+        search.tap()
+        search.typeText("jelly")
+        XCTAssertTrue(stackRow("jellyfin", in: app).waitForExistence(timeout: 5), "jellyfin isn't a result")
+        XCTAssertTrue(stackRow("immich", in: app).waitForNonExistence(timeout: 5), "immich wasn't filtered out")
+    }
+
+    @MainActor
+    func testUpdateShowsProgressAndFinishes() throws {
+        let app = launch()
+        open("jellyfin", in: app)
+
+        let update = app.buttons["Update"].firstMatch
+        XCTAssertTrue(update.waitForExistence(timeout: 15))
+        update.tap()
+
+        // Progress shows in the stack, then the action finishes.
+        XCTAssertTrue(app.staticTexts["In Progress"].waitForExistence(timeout: 5))
+        let finished = NSPredicate(format: "exists == false")
+        expectation(for: finished, evaluatedWith: app.staticTexts["In Progress"])
+        waitForExpectations(timeout: 30)
+
+        app.tabBars.buttons["Activity"].tap()
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testEditAndSave() throws {
+        let app = launch()
+        open("uptime-kuma", in: app)
+
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 15), "No Edit button")
+        XCTAssertTrue(wait(for: edit, isEnabled: true, timeout: 10), "Edit stayed disabled")
+        edit.tap()
+
+        let editor = app.textViews["compose.yaml"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), "No editor")
+        // Below the text puts the caret at the end, on the empty last line.
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        editor.typeText("# smoke test\n")
+
+        let save = app.buttons["Save"]
+        XCTAssertTrue(wait(for: save, isEnabled: true, timeout: 5), "Save stayed disabled")
+        save.tap()
+
+        // Saving closes the editor and the change is on the server.
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10), "Editor didn't close")
+        let file = app.buttons.containing(.staticText, identifier: "compose.yaml").firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5), "No compose.yaml row")
+        file.tap()
+        let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "# smoke test", "# smoke test")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), "The saved change isn't in compose.yaml")
+    }
+
+    // MARK: Helpers
+
+    private func launch(_ arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-DeckhandMock"] + arguments
+        app.launch()
+        return app
+    }
+
+    private func stackRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.containing(.staticText, identifier: name).firstMatch
+    }
+
+    private func open(_ name: String, in app: XCUIApplication) {
+        let row = stackRow(name, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+    }
+
+    private func wait(for element: XCUIElement, isEnabled: Bool, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "isEnabled == %@", NSNumber(value: isEnabled))
+        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+}
