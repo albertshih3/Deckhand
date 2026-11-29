@@ -50,6 +50,18 @@ import DockgeMock
         #expect(session.capabilities.serviceActions == false)
     }
 
+    @Test func waitsForASlowStackList() async throws {
+        let server = MockDockge.demo(actionDuration: .milliseconds(20))
+        await server.setSlowness(.milliseconds(300))
+        let session = makeSession(server: server, token: MockDockge.demoToken)
+        session.start()
+        #expect(await until { session.isConnected })
+        #expect(session.hasReceivedStackList == false)
+        #expect(session.stacks.isEmpty)
+        #expect(await until { session.hasReceivedStackList })
+        #expect(session.stacks.count == 5)
+    }
+
     @Test func tellsPartlyRunningStacksApart() async throws {
         let server = MockDockge.demo(actionDuration: .milliseconds(20))
         await server.setStoppedServices(["redis"], in: "immich")
