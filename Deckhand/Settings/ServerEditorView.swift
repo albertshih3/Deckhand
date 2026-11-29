@@ -127,7 +127,12 @@ struct ServerEditorView: View {
             Section("Account") {
                 if session?.hasStoredLogin == true {
                     LabeledContent("Status", value: String(localized: "Signed In"))
-                    Button("Sign Out", role: .destructive) { confirmSignOut = true }
+                    RowButton("Sign Out", role: .destructive) { confirmSignOut = true }
+                        .confirmationDialog("Sign out of \(draft.displayName)?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                            Button("Sign Out", role: .destructive) {
+                                Task { await session?.logout() }
+                            }
+                        }
                 } else {
                     Button("Sign In") { showSignIn = true }
                 }
@@ -138,7 +143,17 @@ struct ServerEditorView: View {
             }
 
             Section {
-                Button("Delete Server", role: .destructive) { confirmDelete = true }
+                RowButton("Delete Server", role: .destructive) { confirmDelete = true }
+                    .confirmationDialog("Delete \(draft.displayName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                        Button("Delete Server", role: .destructive) {
+                            Task {
+                                await model.deleteServer(id: serverID)
+                                dismiss()
+                            }
+                        }
+                    } message: {
+                        Text("Your stacks keep running. You can add the server again anytime.")
+                    }
             } footer: {
                 Text("Removes the server and its saved credentials from Deckhand. Nothing changes on the server.")
             }
@@ -152,21 +167,6 @@ struct ServerEditorView: View {
         }
         .sheet(isPresented: $showSignIn) {
             if let session { SignInSheet(session: session) }
-        }
-        .confirmationDialog("Sign out of \(draft.displayName)?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Sign Out", role: .destructive) {
-                Task { await session?.logout() }
-            }
-        }
-        .confirmationDialog("Delete \(draft.displayName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete Server", role: .destructive) {
-                Task {
-                    await model.deleteServer(id: serverID)
-                    dismiss()
-                }
-            }
-        } message: {
-            Text("Your stacks keep running. You can add the server again anytime.")
         }
     }
 

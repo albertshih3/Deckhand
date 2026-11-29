@@ -100,7 +100,7 @@ struct StackDetailView: View {
             }
 
             Section {
-                Button("Stop and Remove Containers", role: .destructive) { confirmDown = true }
+                RowButton("Stop and Remove Containers", role: .destructive) { confirmDown = true }
                     .disabled(runningAction != nil || !session.isConnected || status == .createdFile)
                     // Anchored to the button, so the dialog points at what was tapped.
                     .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
@@ -108,7 +108,7 @@ struct StackDetailView: View {
                     } message: {
                         Text("The stack's files are kept, so you can deploy it again later.")
                     }
-                Button("Delete Stack", role: .destructive) { confirmDelete = true }
+                RowButton("Delete Stack", role: .destructive) { confirmDelete = true }
                     .disabled(runningAction != nil || !session.isConnected)
             }
         }
