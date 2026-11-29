@@ -4,7 +4,7 @@ import Testing
 
 /// Connects and logs in, creating the admin first when `DECKHAND_IT_SETUP=1` and Dockge is fresh.
 func loggedInConnection(_ env: IntegrationEnvironment) async throws -> (DockgeConnection, token: String) {
-    let connection = DockgeConnection(endpoint: DockgeEndpoint(url: env.baseURL, headers: env.headers))
+    let connection = env.makeConnection()
     try await connection.connect()
     let username = try #require(env.username)
     let password = try #require(env.password)
@@ -45,7 +45,7 @@ struct LiveReadOnlyTests {
         let (first, token) = try await loggedInConnection(env)
         await first.disconnect()
 
-        let second = DockgeConnection(endpoint: DockgeEndpoint(url: env.baseURL, headers: env.headers))
+        let second = env.makeConnection()
         try await second.connect()
         try await second.loginByToken(token)
         try await second.requestStackList()
@@ -53,14 +53,14 @@ struct LiveReadOnlyTests {
     }
 
     @Test func badTokenIsRejected() async throws {
-        let connection = DockgeConnection(endpoint: DockgeEndpoint(url: env.baseURL, headers: env.headers))
+        let connection = env.makeConnection()
         try await connection.connect()
         await #expect(throws: DockgeError.self) { try await connection.loginByToken("not-a-jwt") }
         await connection.disconnect()
     }
 
     @Test func callsNeedLogin() async throws {
-        let connection = DockgeConnection(endpoint: DockgeEndpoint(url: env.baseURL, headers: env.headers))
+        let connection = env.makeConnection()
         try await connection.connect()
         await #expect(throws: DockgeError.self) { try await connection.requestStackList() }
         await connection.disconnect()

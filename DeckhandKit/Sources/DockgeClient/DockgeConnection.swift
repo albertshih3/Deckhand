@@ -44,7 +44,7 @@ public actor DockgeConnection {
     private let eventSink: AsyncStream<DockgeEvent>.Continuation
     private var pumpTask: Task<Void, Never>?
 
-    public init(endpoint: DockgeEndpoint, transport: any DockgeTransport = WebSocketTransport()) {
+    public init(endpoint: DockgeEndpoint, transport: any DockgeTransport = makeDefaultTransport()) {
         self.endpoint = endpoint
         self.socket = SocketIOClient(url: endpoint.url, headers: endpoint.headers, transport: transport)
         (events, eventSink) = AsyncStream.makeStream(of: DockgeEvent.self, bufferingPolicy: .unbounded)

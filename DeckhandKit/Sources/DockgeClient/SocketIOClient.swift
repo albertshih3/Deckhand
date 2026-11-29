@@ -50,7 +50,7 @@ public actor SocketIOClient {
         url: URL,
         headers: [String: String] = [:],
         path: String = "/socket.io/",
-        transport: any DockgeTransport = WebSocketTransport()
+        transport: any DockgeTransport = makeDefaultTransport()
     ) {
         self.baseURL = url
         self.headers = headers

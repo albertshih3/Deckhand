@@ -14,6 +14,16 @@ public protocol DockgeTransport: Sendable {
     func close() async
 }
 
+/// The best transport for this platform: WebSocket on Apple platforms, HTTP long-polling
+/// where Foundation comes from swift-corelibs (Linux), whose WebSocket support depends on libcurl.
+public func makeDefaultTransport() -> any DockgeTransport {
+    #if canImport(FoundationNetworking)
+    PollingTransport()
+    #else
+    WebSocketTransport()
+    #endif
+}
+
 /// `URLSessionWebSocketTask`-backed transport.
 public actor WebSocketTransport: DockgeTransport {
     private let session: URLSession

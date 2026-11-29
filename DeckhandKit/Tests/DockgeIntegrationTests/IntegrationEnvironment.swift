@@ -1,4 +1,5 @@
 import Foundation
+@testable import DockgeClient
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -41,6 +42,19 @@ struct IntegrationEnvironment: Sendable {
     }()
 
     static var isConfigured: Bool { current != nil }
+
+    /// `DECKHAND_IT_TRANSPORT=polling|websocket` forces a transport; default is the platform's.
+    func makeTransport() -> any DockgeTransport {
+        switch ProcessInfo.processInfo.environment["DECKHAND_IT_TRANSPORT"] {
+        case "polling": PollingTransport()
+        case "websocket": WebSocketTransport()
+        default: makeDefaultTransport()
+        }
+    }
+
+    func makeConnection() -> DockgeConnection {
+        DockgeConnection(endpoint: DockgeEndpoint(url: baseURL, headers: headers), transport: makeTransport())
+    }
     static var hasCredentials: Bool { current?.username != nil && current?.password != nil }
     static var isDestructive: Bool { hasCredentials && current?.destructive == true }
 
