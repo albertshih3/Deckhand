@@ -52,15 +52,20 @@ final class SmokeTests: XCTestCase {
     @MainActor
     func testStackListAndSearch() throws {
         let app = launch()
-        for name in ["immich", "jellyfin", "uptime-kuma", "paperless", "homepage"] {
-            XCTAssertTrue(stackRow(name, in: app).waitForExistence(timeout: 10), "\(name) is missing")
-        }
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(stackRow("immich", in: app).waitForExistence(timeout: 10), "immich is missing")
         XCTAssertTrue(app.staticTexts["Running"].exists, "No Running section")
+        // Rows below the fold (under the overview tiles and Updates Available) appear as the list scrolls.
+        for name in ["jellyfin", "uptime-kuma", "paperless", "homepage"] {
+            for _ in 0..<4 where !stackRow(name, in: app).waitForExistence(timeout: 2) { list.swipeUp() }
+            XCTAssertTrue(stackRow(name, in: app).exists, "\(name) is missing")
+        }
         XCTAssertTrue(app.staticTexts["Stopped"].exists, "No Stopped section")
 
         // The search field sits above the list until you pull down.
         let search = app.searchFields.firstMatch
-        if !search.waitForExistence(timeout: 2) { stackRow("immich", in: app).swipeDown() }
+        // Pull the list (not a row: the overview tiles can take the gesture) until it shows.
+        for _ in 0..<6 where !search.waitForExistence(timeout: 2) { list.swipeDown() }
         XCTAssertTrue(search.waitForExistence(timeout: 5), "No search field")
         search.tap()
         search.typeText("jelly")
@@ -123,6 +128,17 @@ final class SmokeTests: XCTestCase {
         app.launchArguments = ["-DeckhandMock"] + arguments
         app.launch()
         return app
+    }
+
+    /// The demo reports image updates for immich and jellyfin; Update All updates both, one at a time.
+    @MainActor
+    func testUpdateAllClearsUpdates() throws {
+        let app = launch()
+        let header = app.staticTexts["Updates Available"]
+        XCTAssertTrue(header.waitForExistence(timeout: 15), "No Updates Available section")
+        app.buttons["Update All"].firstMatch.tap()
+        // Each update runs through the action center; when both finish the section goes away.
+        XCTAssertTrue(header.waitForNonExistence(timeout: 60), "Updates Available didn't clear")
     }
 
     private func stackRow(_ name: String, in app: XCUIApplication) -> XCUIElement {

@@ -108,10 +108,13 @@ private struct OverviewTile: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(12)
-            .contentShape(.rect(cornerRadius: 16))
+            .contentShape(ConcentricRectangle(corners: .concentric(minimum: 16), isUniform: false))
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(isSelected ? filter.color : filter.color.opacity(0.08)).interactive(), in: .rect(cornerRadius: 16))
+        // Concentric with the list section that holds the grid: outer corners follow the
+        // section's curve (so its clip doesn't cut them), inner corners stay at 16.
+        .glassEffect(.regular.tint(isSelected ? filter.color : filter.color.opacity(0.08)).interactive(),
+                     in: ConcentricRectangle(corners: .concentric(minimum: 16), isUniform: false))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(filter.title)
         .accessibilityValue(Text(count, format: .number))

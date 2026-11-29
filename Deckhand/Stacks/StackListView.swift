@@ -40,6 +40,36 @@ struct StackListView: View {
                 }
             }
 
+            if showsUpdates {
+                Section {
+                    ForEach(stacksWithUpdates) { stack in
+                        NavigationLink(value: stack.ref) {
+                            StackRow(
+                                name: stack.name,
+                                status: stack.status,
+                                health: session.health[stack.ref],
+                                isManaged: stack.isManagedByDockge,
+                                agentName: agentName(stack.agent),
+                                runningAction: actions.runningAction(for: stack.ref, server: session.id),
+                                runningStatus: actions.runningActivity(for: stack.ref, server: session.id)?.status,
+                                isPinned: favorites.isPinned(stack.ref, server: session.id)
+                            )
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Updates Available")
+                        Spacer()
+                        Button("Update All") {
+                            Task { await model.updateAll(in: session) }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .textCase(nil)
+                        .disabled(!session.isConnected || stacksWithUpdates.allSatisfy { actions.runningAction(for: $0.ref, server: session.id) != nil })
+                    }
+                }
+            }
+
             if !pinned.isEmpty {
                 Section("Pinned") {
                     ForEach(pinned) { row(for: $0, showsStatus: true) }
@@ -69,7 +99,13 @@ struct StackListView: View {
         .searchable(text: $query, prompt: "Search Stacks")
         .searchFocused($isSearchFocused)
         .onChange(of: searchRelay?.requests) { isSearchFocused = true }
-        .refreshable { try? await session.refresh() }
+        .refreshable {
+            async let stacks: Void? = try? await session.refresh()
+            async let images: Void = model.updates.check(session)
+            _ = await (stacks, images)
+        }
+        // Checks for image updates when connected, at most every 6 hours.
+        .task(id: session.isConnected && session.hasReceivedStackList) { await model.updates.checkIfDue(session) }
         .animation(.default, value: session.stacks)
         .sheet(isPresented: $showSignIn) { SignInSheet(session: session) }
         .sheet(isPresented: $showAddServer) { AddServerFlow() }
@@ -82,6 +118,12 @@ struct StackListView: View {
             ToolbarItem(placement: .trailingAction) {
                 Button("New Stack", systemImage: "plus") { showNewStack = true }
                     .disabled(!session.isConnected)
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button("Check for Updates", systemImage: "arrow.trianglehead.2.clockwise") {
+                    Task { await model.updates.check(session) }
+                }
+                .disabled(!session.isConnected || model.updates.isChecking(session.id))
             }
         }
         #if DEBUG
@@ -186,6 +228,14 @@ struct StackListView: View {
         guard !query.isEmpty else { return stacks }
         return stacks.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
+
+    /// Stacks with image updates (hidden while a tile filter or search is active).
+    private var stacksWithUpdates: [StackSummary] {
+        let refs = Set(model.updates.stacksWithUpdates(server: session.id))
+        return session.stacks.filter { refs.contains($0.ref) }
+    }
+
+    private var showsUpdates: Bool { query.isEmpty && overviewFilter == nil && !stacksWithUpdates.isEmpty }
 
     /// The overview tiles show while browsing, not while searching.
     private var showsOverview: Bool { query.isEmpty && !session.stacks.isEmpty }
