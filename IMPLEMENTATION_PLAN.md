@@ -1,7 +1,7 @@
 # Deckhand — Implementation Plan
 
-> Status: **Draft for review** · Drafted 2026-11-28 from a design interview ("grill-me" session).
-> Nothing in this document has been implemented yet.
+> Status: **M0–M5 built** · Drafted 2026-11-28 from a design interview ("grill-me" session); reviewed against the code 2026-11-29 (section 11).
+> "As built" notes under each milestone record where the implementation differs from the plan.
 
 ## 1. Problem & goal
 
@@ -281,6 +281,36 @@ Notes:
 | D22 | App name / bundle ID | Keep **Deckhand** / `net.hackfoundry.Deckhand` for now. |
 | D23 | Dockge version support | **Latest Dockge release only** (currently 1.5.0). CI pins that tag; bump it when Dockge releases. |
 
-## 10. Still open
+## 10. Copy and design pass (2026-11-29)
+
+> **As built:**
+> - **Onboarding.** Welcome has three features (Private by Design removed) and a privacy note: how Deckhand connects, plus a **Sync with iCloud Keychain** toggle. The home and remote steps are one "Your Server" page (name, "At Home · Optional", "On the Go", Cloudflare Access with Client ID / Client Secret). Connect and sign-in copy is shorter.
+> - **iCloud Keychain opt-out.** Credential syncing (Dockge token, Cloudflare and custom header values) follows the user's setting at every Keychain write, needs no paid capability, and is shown in Settings ▸ Privacy at all times. Turning it off moves existing items back to this device only. SwiftData/CloudKit server sync is still gated by `DECKHAND_CAPABILITIES` and follows the same toggle.
+> - **Stack detail.** The Stop and Remove confirmation is anchored to the button (or the toolbar menu, or the list row) that opened it. Status text changes roll in place (`numericText`) instead of cross-fading. The progress row lays out as bar, then status, then percentage. On Dockge newer than 1.5.0 the Services section shows CPU and memory per container (polled every 5 s while visible) and a per-service Start / Restart / Stop menu. On 1.5.0 neither is shown, because that release has no API for them.
+> - **Editor.** On iOS 27, swiping down with unsaved changes asks "Discard Changes / Keep Editing" (`dismissalConfirmationDialog`). On iOS 26 the swipe stays blocked and Cancel asks.
+
+## 11. Review of the plan against the build (2026-11-29)
+
+**Changed during implementation**
+- **ActionCoordinator → app target.** Background actions live in the app (`ActionCenter` + `BackgroundActionKeeper` + `ActionNotifier`), not in DeckhandKit, and have no fake-clock tests. Progress is parsed from compose output (`ComposeProgressTracker`) instead of "layers pulled / total".
+- **Mock mode.** It's a whole in-memory Dockge (`DockgeMock`) rather than a fake transport with canned replies. It's enabled with `-DeckhandMock` (`DECKHAND_MOCK=1` also works).
+- **Navigation.** A sidebar-adaptable `TabView` (Stacks · Activity · Settings · Search) wraps a Stacks `NavigationSplitView`. The server switcher is the title menu, not a Servers column.
+- **Action sheet (screen 5).** Replaced by the stack's In Progress row and the Activity tab (live output, share). There's no "you can leave" hint; completion notifications cover it.
+- **Capabilities.** iCloud/CloudKit, Push and Wi-Fi-name rules sit behind `DECKHAND_CAPABILITIES` (default off) so a free Personal Team can build (D11 and D6 are partly deferred). Credentials can still sync through iCloud Keychain.
+- **Stack list.** Sections (Pinned / Running / Stopped / Not Deployed) and a status dot, instead of a status capsule.
+- **M5.** Shipped as one PR (editor + create/save/deploy). macOS uses a plain monospaced editor for now.
+
+**Planned but not built yet**
+- **Stop doesn't ask for confirmation** (4.3 says Down, Delete and Stop always confirm). Down and Delete do.
+- **"Partial" status** (some containers running) isn't derived; the list shows Dockge's stack status only.
+- **Ports and health in Services.** `ComposeOverview` parses ports but the UI doesn't show them; health appears only through the status text.
+- **Agents.** Stacks on other agents show the agent name, but there are no agent sections, and New Stack always creates on the connected server (agent "").
+- **Cloudflare login-page detection** (risk table): a redirect to the Access login isn't detected or explained yet.
+- **Untested Dockge version warning** (risk table): the version is shown in Settings but there's no warning.
+- **"Result unknown" reconciliation.** Interrupted actions say "still running", but Activity isn't persisted, so the result isn't filled in after a relaunch.
+- **CPU/memory and per-service controls** are wired up but can only be tried against Dockge's main branch (or the demo with `-DeckhandMockVersion 1.6.0`).
+- **M6** is not started: Mac commands and editor, Watch placeholder (the target builds with a default screen), UI smoke tests (one test file, no flows), accessibility pass, app icon, README.
+
+## 12. Still open
 
 - Telemetry / crash reporting: none in v1; revisit before a public release.

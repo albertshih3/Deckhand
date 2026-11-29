@@ -48,7 +48,7 @@ struct SignInStep: View {
                         .submitLabel(.go)
                         .onSubmit { Task { await signIn() } }
                 } footer: {
-                    Text("Deckhand keeps a sign-in token in your Keychain, never your password.")
+                    Text("Deckhand will store a copy of your sign-in token in Keychain.")
                 }
             }
             if let error {

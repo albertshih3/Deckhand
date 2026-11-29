@@ -59,20 +59,13 @@ struct ActivityRow: View {
     let activity: ActionCenter.Activity
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: activity.isRunning ? .top : .center, spacing: 12) {
             icon.frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: activity.isRunning ? 10 : 2) {
                 Text(activity.isRunning ? activity.action.inProgressTitle(for: activity.key.ref.name) : activity.title)
                     .font(.body)
                 if activity.isRunning {
-                    Text(activity.status)
-                        .font(.subheadline)
-                        .foregroundStyle(.tint)
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                    ProgressView(value: activity.progress.fraction)
-                        .padding(.top, 4)
-                        .animation(.default, value: activity.progress.fraction)
+                    ActionProgressBar(status: activity.status, fraction: activity.progress.fraction)
                 } else {
                     Text("\(activity.serverName) · \(activity.startedAt.formatted(.relative(presentation: .named)))")
                         .font(.subheadline)
