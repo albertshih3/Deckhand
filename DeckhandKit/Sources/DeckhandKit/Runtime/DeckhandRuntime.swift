@@ -25,6 +25,11 @@ public enum DeckhandRuntime {
         ]
     )
 
+    /// Dependencies backed by a fresh demo server (previews, and servers added while in mock mode).
+    public static func demoDependencies(secrets: any SecretStore = InMemorySecretStore()) -> ServerSession.Dependencies {
+        .mock(.demo(), secrets: secrets)
+    }
+
     /// A session for `mockServer` backed by `MockDockge.demo()` (log in with demo / demo).
     @MainActor
     public static func makeMockSession(loggedIn: Bool = !mockStartsLoggedOut, server: MockDockge = .demo()) -> ServerSession {

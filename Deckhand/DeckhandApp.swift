@@ -1,17 +1,16 @@
-//
-//  DeckhandApp.swift
-//  Deckhand
-//
-//  Created by Albert Shih on 11/28/26.
-//
-
 import SwiftUI
+import DeckhandKit
 
 @main
 struct DeckhandApp: App {
+    @State private var model = AppModel.make()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
+                .environment(model)
+                .environment(model.actions)
+                .environment(model.favorites)
         }
     }
 }

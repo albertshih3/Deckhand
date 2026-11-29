@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged with the generated Info.plist (GENERATE_INFOPLIST_FILE). Dictionaries can't be set as INFOPLIST_KEY_ build settings. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Self-hosted Dockge often runs on plain http (LAN IPs, Tailscale). The app warns on non-local http endpoints. -->
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

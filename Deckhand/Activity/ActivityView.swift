@@ -1,0 +1,131 @@
+import SwiftUI
+import DeckhandKit
+
+struct ActivityView: View {
+    @Environment(ActionCenter.self) private var actions
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !actions.running.isEmpty {
+                    Section("In Progress") {
+                        ForEach(actions.running) { activity in
+                            NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
+                        }
+                    }
+                }
+                if !actions.finished.isEmpty {
+                    Section("Recent") {
+                        ForEach(actions.finished) { activity in
+                            NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
+                        }
+                    }
+                }
+            }
+            .groupedListStyle()
+            .overlay {
+                if actions.activities.isEmpty {
+                    ContentUnavailableView("No Activity", systemImage: "clock",
+                                           description: Text("Updates, restarts and other actions you run appear here."))
+                }
+            }
+            .navigationTitle("Activity")
+            .navigationDestination(for: ActionCenter.Activity.ID.self) { ActivityDetailView(activityID: $0) }
+            .toolbar {
+                if !actions.finished.isEmpty {
+                    ToolbarItem(placement: .trailingAction) {
+                        Button("Clear") { withAnimation { actions.clearFinished() } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ActivityRow: View {
+    let activity: ActionCenter.Activity
+
+    var body: some View {
+        HStack(spacing: 12) {
+            icon.frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(activity.isRunning ? "\(activity.action.progressTitle) \(activity.key.ref.name)" : activity.title)
+                    .font(.body)
+                Text("\(activity.serverName) · \(activity.startedAt.formatted(.relative(presentation: .named)))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        switch activity.outcome {
+        case nil:
+            ProgressView()
+        case .succeeded:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                .accessibilityLabel("Succeeded")
+        case .failed:
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                .accessibilityLabel("Failed")
+        case .interrupted:
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill").foregroundStyle(.orange)
+                .accessibilityLabel("Still running on the server")
+        }
+    }
+}
+
+/// The compose output of one action, following along while it runs.
+struct ActivityDetailView: View {
+    let activityID: ActionCenter.Activity.ID
+    @Environment(ActionCenter.self) private var actions
+
+    var body: some View {
+        if let activity = actions.activity(id: activityID) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    outcomeBanner(activity)
+                    Text(activity.output.isEmpty ? String(localized: "Waiting for output…") : activity.output)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(activity.output.isEmpty ? .secondary : .primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding()
+            }
+            .defaultScrollAnchor(.bottom)
+            .navigationTitle(activity.key.ref.name)
+            .navigationSubtitle(activity.action.title)
+            .inlineNavigationTitle()
+            .toolbar {
+                if !activity.output.isEmpty {
+                    ToolbarItem(placement: .trailingAction) {
+                        ShareLink(item: activity.output)
+                    }
+                }
+            }
+        } else {
+            ContentUnavailableView("Activity Cleared", systemImage: "clock")
+        }
+    }
+
+    @ViewBuilder
+    private func outcomeBanner(_ activity: ActionCenter.Activity) -> some View {
+        switch activity.outcome {
+        case nil:
+            Label(activity.action.progressTitle, systemImage: "hourglass")
+                .foregroundStyle(.tint)
+        case .succeeded:
+            Label(activity.title, systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed(let message):
+            Label(message, systemImage: "xmark.octagon.fill")
+                .foregroundStyle(.red)
+        case .interrupted:
+            Label("The connection dropped before Dockge replied. The action keeps running on your server; check the stack's status.", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                .foregroundStyle(.orange)
+        }
+    }
+}
