@@ -72,6 +72,9 @@ struct StackEditorView: View {
                 IssuesBar(issues: allIssues) { show($0) }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 640, idealWidth: 820, minHeight: 460, idealHeight: 680)
+        #endif
         .navigationTitle(isNew ? String(localized: "New Stack") : ref.name)
         .navigationSubtitle(isNew ? ref.name : (isDirty ? String(localized: "Edited") : ""))
         .inlineNavigationTitle()
@@ -128,20 +131,35 @@ struct StackEditorView: View {
                 if isDirty { confirmDiscard = true } else { onCancel() }
             }
         }
-        ToolbarItem(placement: .primaryAction) {
-            Button("Save") { Task { await save(deploy: false) } }
-                .disabled(!canSave || !isDirty)
-        }
-        ToolbarSpacer(.fixed, placement: .primaryAction)
+        #if os(macOS)
+        // Mac sheets show one confirmation item: Save and Deploy side by side.
         ToolbarItem(placement: .confirmationAction) {
-            if isSaving {
-                ProgressView()
-            } else {
-                Button("Deploy") { Task { await save(deploy: true) } }
-                    .buttonStyle(.glassProminent)
-                    .disabled(!canSave)
-                    .accessibilityLabel("Save and Deploy")
+            HStack {
+                saveButton.buttonStyle(.glass)
+                deployButton
             }
+        }
+        #else
+        ToolbarItem(placement: .primaryAction) { saveButton }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(placement: .confirmationAction) { deployButton }
+        #endif
+    }
+
+    private var saveButton: some View {
+        Button("Save") { Task { await save(deploy: false) } }
+            .disabled(!canSave || !isDirty)
+    }
+
+    @ViewBuilder
+    private var deployButton: some View {
+        if isSaving {
+            ProgressView()
+        } else {
+            Button("Deploy") { Task { await save(deploy: true) } }
+                .buttonStyle(.glassProminent)
+                .disabled(!canSave)
+                .accessibilityLabel("Save and Deploy")
         }
     }
 

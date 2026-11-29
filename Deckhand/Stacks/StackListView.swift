@@ -14,6 +14,10 @@ struct StackListView: View {
     @State private var pendingDown: StackRef?
     @State private var pendingStop: StackRef?
     @State private var showNewStack = false
+    @FocusState private var isSearchFocused: Bool
+    @Environment(SearchCommandRelay.self) private var searchRelay: SearchCommandRelay?
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
 
     var body: some View {
         List(selection: $selection) {
@@ -49,6 +53,8 @@ struct StackListView: View {
         .largeNavigationTitle()
         .toolbarTitleMenu { serverMenu }
         .searchable(text: $query, prompt: "Search Stacks")
+        .searchFocused($isSearchFocused)
+        .onChange(of: searchRelay?.requests) { isSearchFocused = true }
         .refreshable { try? await session.refresh() }
         .animation(.default, value: session.stacks)
         .sheet(isPresented: $showSignIn) { SignInSheet(session: session) }
@@ -139,6 +145,12 @@ struct StackListView: View {
                 }
             } onTogglePin: {
                 favorites.toggle(stack.ref, server: session.id)
+            }
+            if supportsMultipleWindows {
+                Divider()
+                Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                    openWindow(value: StackWindowID(server: session.id, ref: stack.ref))
+                }
             }
         }
     }
