@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import Observation
 import DeckhandKit
 
@@ -180,6 +181,15 @@ final class ActionCenter {
     func clearFinished() {
         activities.removeAll { !$0.isRunning }
         persist()
+    }
+
+    /// Forgets finished actions of a server that was deleted (their output can contain anything
+    /// the stack printed), and withdraws their notifications.
+    func removeHistory(server: UUID) {
+        let removed = activities.filter { $0.key.server == server && !$0.isRunning }.map(\.id.uuidString)
+        activities.removeAll { $0.key.server == server && !$0.isRunning }
+        persist()
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: removed)
     }
 
     /// Interrupted actions on `server` whose result hasn't been checked yet.

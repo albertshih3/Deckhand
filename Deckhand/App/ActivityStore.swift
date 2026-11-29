@@ -37,6 +37,11 @@ final class ActivityStore: Sendable {
         }
         do {
             try JSONEncoder().encode(Array(trimmed)).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // Compose output can include anything a container printed: keep it out of backups.
+            var target = url
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? target.setResourceValues(values)
         } catch {
             log.error("Couldn't save activity history: \(error.localizedDescription, privacy: .public)")
         }

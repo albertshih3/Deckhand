@@ -1,4 +1,5 @@
 import Foundation
+import DockgeClient
 
 /// A Dockge server the user has added, as plain values (what the rest of the kit uses).
 /// Persisted as `ServerRecord` (SwiftData); secrets live in the `SecretStore`.
@@ -79,7 +80,8 @@ public struct EndpointConfig: Sendable, Hashable, Identifiable, Codable {
         for name in headerNames {
             if let value = try secrets.string(for: .header(endpoint: id, name: name)) { headers[name] = value }
         }
-        return headers
+        // A value that could inject headers is never sent.
+        return HTTPHeader.sanitized(headers)
     }
 
     /// Plain `http` to a host that isn't on a private network: credentials would cross the internet unencrypted.

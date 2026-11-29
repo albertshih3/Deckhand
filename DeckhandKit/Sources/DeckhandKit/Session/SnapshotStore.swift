@@ -43,7 +43,11 @@ public struct FileSnapshotStore: SnapshotStore {
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(macOS)
         try? data.write(to: url(server), options: .atomic)
+        #else
+        try? data.write(to: url(server), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #endif
     }
 
     public func delete(server: UUID) {

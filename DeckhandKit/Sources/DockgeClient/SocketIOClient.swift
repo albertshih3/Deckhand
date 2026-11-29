@@ -155,13 +155,14 @@ public actor SocketIOClient {
 
     private func performHandshake() async throws {
         var request = URLRequest(url: try Self.webSocketURL(for: baseURL, path: path))
-        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        // Never let a value with a line break inject extra headers.
+        for (name, value) in HTTPHeader.sanitized(headers) { request.setValue(value, forHTTPHeaderField: name) }
         try await transport.connect(request)
 
         guard case .open(let open) = try EngineIOPacket.decode(try await transport.receive()) else {
             throw DockgeError.protocolViolation("expected Engine.IO open packet")
         }
-        heartbeatWindow = .milliseconds(open.pingInterval + open.pingTimeout)
+        heartbeatWindow = Self.heartbeatWindow(open)
 
         try await transport.send(EngineIOPacket.message(SocketIOPacket(kind: .connect).encoded).encoded)
 
@@ -187,6 +188,13 @@ public actor SocketIOClient {
                 continue
             }
         }
+    }
+
+    /// The server's ping interval + timeout, clamped to 25 ms…5 min each: zero would close the
+    /// connection at once, and huge values would overflow or disable the watchdog.
+    static func heartbeatWindow(_ open: EngineIOOpen) -> Duration {
+        let clamp = { (value: Int) in min(max(value, 25), 300_000) }
+        return .milliseconds(clamp(open.pingInterval) + clamp(open.pingTimeout))
     }
 
     private func markHandshakeTimedOutIfConnecting() -> Bool {
