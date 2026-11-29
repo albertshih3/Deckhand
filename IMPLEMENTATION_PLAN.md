@@ -58,6 +58,8 @@ These are the facts the client design depends on:
   - Stack logs: `combined-<endpoint>-<stack>` (`compose logs -f --tail 100`; join via `terminalJoin`, leave via `leaveCombinedTerminal`)
   - Output is raw PTY bytes with ANSI escapes and cursor movement (compose progress bars), so we need an ANSI-aware renderer.
 - **Stack status codes:** `UNKNOWN 0`, `CREATED_FILE 1`, `CREATED_STACK 2`, `RUNNING 3`, `EXITED 4`.
+- **`getStack` subscribes to logs.** Dockge joins the caller to the stack's combined log terminal as a side effect of `getStack`; `DockgeConnection.joinLogs`/`leaveLogs` wrap this.
+- **`terminalJoin` only returns the buffer**; it doesn't subscribe. After a reconnect mid-action you get the output so far, then the result via `stackList` / the ack (only the original socket gets the ack).
 - **Logs are per stack, not per container.** Dockge only exposes a combined stack log stream. Per-container filtering is done client-side by the compose service prefix.
 
 ## 4. Architecture
@@ -86,13 +88,13 @@ These are the facts the client design depends on:
 
 - **`DockgeTransport`** protocol: `connect(URLRequest)`, `send(String)`, `incoming: AsyncThrowingStream<String>`, `close()`. The real implementation uses `URLSessionWebSocketTask`; the test implementation is a scripted fake. Headers (CF Access) sit on the `URLRequest`, so they're sent on the upgrade by construction.
 - **`EngineIOConnection`** handles the `0{sid,pingInterval,pingTimeout}` open packet, answers `2` (ping) with `3` (pong), and detects a dead connection from `pingInterval + pingTimeout`.
-- **`SocketIOClient`** (actor):
+- **`SocketIOClient`** (actor; *one instance = one connection, no internal reconnect*; `ServerSession` in M2 owns reconnect + re-login using `Backoff`):
   - namespace connect `40`
   - `emit(event, args…) async throws -> JSON` using ack ids (`42<id>[…]` / `43<id>[…]`), with per-call timeouts. Long actions get a generous or no timeout, and their progress is observed through terminal events.
   - `events: AsyncStream<(String, [JSON])>`
-  - reconnect with exponential backoff and jitter
+  - heartbeat watchdog (`pingInterval + pingTimeout`); `Backoff` helper for the owner's reconnect loop
   - no binary packets, rooms or other namespaces
-- **`DockgeAPI`**: typed wrappers (`func updateStack(_ ref: StackRef) async throws`), `StackRef { agent: String; name: String }`, error mapping (`.authRequired`, `.twoFactorRequired`, `.server(msg)`, `.timeout`, `.disconnected`).
+- **`DockgeConnection`** (implemented as the `DockgeAPI` layer): typed wrappers (`func updateStack(_ ref: StackRef) async throws`), `StackRef { agent: String; name: String }`, error mapping (`.authRequired`, `.twoFactorRequired`, `.server(msg)`, `.timeout`, `.disconnected`).
 - **`TerminalStream`**: `AsyncStream<TerminalChunk>` per terminal name, plus `ANSIScreen`, a small VT subset (CR, LF, CUU/CUD, EL, SGR colours) that turns progress output into clean lines.
 - Swift 6.2 strict concurrency, everything `Sendable`. No Apple-only imports, so the v2 companion can reuse it.
 

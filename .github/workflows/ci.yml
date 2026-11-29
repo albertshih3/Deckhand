@@ -39,7 +39,7 @@ jobs:
     container: swift:6.4-noble
     services:
       dockge:
-        image: louislam/dockge:1.5.0 # keep in sync with DockgeClient.supportedDockgeVersion
+        image: louislam/dockge:1.5.0 # keep in sync with Dockge.supportedVersion
         env:
           DOCKGE_STACKS_DIR: /opt/stacks
         volumes:
@@ -47,6 +47,10 @@ jobs:
           - /opt/stacks:/opt/stacks # host path must equal container path
     env:
       DECKHAND_IT_URL: http://dockge:5001
+      DECKHAND_IT_USERNAME: deckhand
+      DECKHAND_IT_PASSWORD: Deckhand-CI-2026 # throwaway container, not a secret
+      DECKHAND_IT_SETUP: "1"
+      DECKHAND_IT_DESTRUCTIVE: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Wait for Dockge

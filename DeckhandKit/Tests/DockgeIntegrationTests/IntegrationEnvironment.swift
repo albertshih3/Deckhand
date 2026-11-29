@@ -9,6 +9,7 @@ import FoundationNetworking
 /// - Local (opt-in): put the variables in `.env.integration` (git-ignored) at the repo root
 ///   and run `scripts/dev/integration-test.sh`.
 ///
+/// Tests that log in need `DECKHAND_IT_USERNAME` / `DECKHAND_IT_PASSWORD` (an account without 2FA).
 /// Destructive tests additionally require `DECKHAND_IT_DESTRUCTIVE=1` and must only touch
 /// stacks named `deckhand-it-*` that they created themselves.
 struct IntegrationEnvironment: Sendable {
@@ -18,6 +19,8 @@ struct IntegrationEnvironment: Sendable {
     /// Extra headers for every request, e.g. Cloudflare Access service-token headers.
     let headers: [String: String]
     let destructive: Bool
+    /// Create the admin account first if Dockge is fresh (CI only).
+    let allowSetup: Bool
 
     static let current: IntegrationEnvironment? = {
         let env = ProcessInfo.processInfo.environment
@@ -32,11 +35,14 @@ struct IntegrationEnvironment: Sendable {
             username: env["DECKHAND_IT_USERNAME"],
             password: env["DECKHAND_IT_PASSWORD"],
             headers: headers,
-            destructive: env["DECKHAND_IT_DESTRUCTIVE"] == "1"
+            destructive: env["DECKHAND_IT_DESTRUCTIVE"] == "1",
+            allowSetup: env["DECKHAND_IT_SETUP"] == "1"
         )
     }()
 
     static var isConfigured: Bool { current != nil }
+    static var hasCredentials: Bool { current?.username != nil && current?.password != nil }
+    static var isDestructive: Bool { hasCredentials && current?.destructive == true }
 
     func request(path: String, query: [URLQueryItem] = []) -> URLRequest {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
