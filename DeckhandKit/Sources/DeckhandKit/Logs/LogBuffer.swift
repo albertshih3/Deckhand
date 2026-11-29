@@ -15,6 +15,10 @@ public struct LogLine: Identifiable, Hashable, Sendable {
 /// Accumulates streamed log chunks into clean lines: ANSI codes stripped, partial
 /// lines held until complete, oldest lines dropped past `maxLines`.
 public struct LogBuffer: Sendable {
+    /// Longest line kept. A line that grows past this without a newline is emitted as is,
+    /// so a server streaming one endless line can't grow memory without bound.
+    public static let maxPartialLength = 64 * 1024
+
     public let maxLines: Int
     public private(set) var lines: [LogLine] = []
     private var nextID = 0
@@ -36,8 +40,15 @@ public struct LogBuffer: Sendable {
         var pieces = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         partial = pieces.removeLast()
         for piece in pieces { add(piece) }
+        if partial.utf8.count > Self.maxPartialLength {
+            add(partial)
+            partial = ""
+        }
         if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
     }
+
+    /// Characters held for an unfinished line.
+    var pendingLength: Int { partial.utf8.count }
 
     public mutating func removeAll() {
         lines = []
@@ -46,7 +57,7 @@ public struct LogBuffer: Sendable {
 
     private mutating func add(_ raw: String) {
         var screen = ANSIScreen(maxLines: 8)
-        screen.feed(raw)
+        screen.feed(raw.utf8.count > Self.maxPartialLength ? String(raw.prefix(Self.maxPartialLength)) : raw)
         let plain = screen.lines.last ?? ""
         guard !plain.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         let (source, message) = Self.split(plain)

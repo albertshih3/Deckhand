@@ -52,7 +52,11 @@ final class ServerDraft {
     var isRemoteValid: Bool {
         guard hasRemote else { return true }
         guard remoteURL != nil else { return false }
-        return !usesCloudflareAccess || (!cloudflareClientID.isEmpty && !cloudflareClientSecret.isEmpty)
+        guard usesCloudflareAccess else { return true }
+        let id = cloudflareClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = cloudflareClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A pasted value with a line break would otherwise be dropped silently when connecting.
+        return !id.isEmpty && !secret.isEmpty && HTTPHeader.isValidValue(id) && HTTPHeader.isValidValue(secret)
     }
 
     var displayName: String {
@@ -95,18 +99,10 @@ final class ServerDraft {
         }
     }
 
-    /// `192.168.1.10:5001` → `http://192.168.1.10:5001`. Returns nil when there's no usable host.
+    /// `192.168.1.10:5001` → `http://192.168.1.10:5001`. Returns nil when there's no usable host
+    /// (or the address carries credentials).
     static func normalize(_ text: String, defaultScheme: String) -> URL? {
-        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if !text.contains("://") { text = "\(defaultScheme)://\(text)" }
-        guard let components = URLComponents(string: text),
-              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = components.host, !host.isEmpty, !host.contains(" ")
-        else { return nil }
-        var normalized = components
-        if normalized.path == "/" { normalized.path = "" }
-        return normalized.url
+        ServerAddress.normalize(text, defaultScheme: defaultScheme)
     }
 }
 

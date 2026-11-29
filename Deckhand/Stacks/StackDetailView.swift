@@ -301,20 +301,20 @@ struct StackDetailView: View {
         let ref = ref
         let session = session
         let started = ContinuousClock.now
-        Self.log.info("Loading \(ref.name, privacy: .public) (#\(generation))")
+        Self.log.info("Loading \(ref.name, privacy: .private(mask: .hash)) (#\(generation))")
         // Container statuses come from `docker compose ps`, which can be slow: show the
         // stack as soon as Dockge returns it and fill the statuses in when they arrive.
         let statusRequest = Task { try await session.withConnection { try await $0.serviceStatus(ref) } }
         do {
             let detail = try await session.stackDetail(ref)
-            Self.log.info("Loaded \(ref.name, privacy: .public) (#\(generation)) in \(started.duration(to: .now), privacy: .public)")
+            Self.log.info("Loaded \(ref.name, privacy: .private(mask: .hash)) (#\(generation)) in \(started.duration(to: .now), privacy: .public)")
             // The newest load wins, but any answer beats an empty screen.
             if generation == loadGeneration || self.detail == nil {
                 self.detail = detail
                 loadError = nil
             }
         } catch {
-            Self.log.error("Loading \(ref.name, privacy: .public) (#\(generation)) failed after \(started.duration(to: .now), privacy: .public): \(String(describing: error), privacy: .public)")
+            Self.log.error("Loading \(ref.name, privacy: .private(mask: .hash)) (#\(generation)) failed after \(started.duration(to: .now), privacy: .public): \(String(describing: error), privacy: .private)")
             statusRequest.cancel()
             // Leaving the screen or a newer load isn't a failure; keep what's shown.
             guard !Task.isCancelled, generation == loadGeneration else { return }

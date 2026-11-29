@@ -345,6 +345,30 @@ Notes:
 > - The demo server can simulate this with `-DeckhandMockSlow` (3 s for the stack list and each `getStack`).
 > - **Follow-up (on device the detail still needed pull to refresh).** The first load is now self-healing: while the screen is empty, it starts a load right away and again after 3, 6, 9 and then every 10 s, each one detached from the view's task. The first answer wins. Before, a reply that never came held the spinner until the 20 s request timeout, and a cancelled load was dropped silently. The screen shows as soon as `getStack` answers; container statuses (`docker compose ps`) fill in when they arrive. Loads are logged (`os.Logger`, subsystem `net.hackfoundry.Deckhand`, category `StackDetail`) with timings. `-DeckhandMockDropStackReply` drops the first `getStack` reply, and `StackDetailLoadingTests` (UI tests) cover both cases.
 
+## 15. Security pass (2026-11-29)
+
+> **As built:**
+> - **Hostile-server robustness (DockgeClient).** `ANSIScreen` clamps CSI parameters (≤ 10 000), cursor rows (one screen below the last line) and columns (`maxColumns` 4096, longer lines are cut), and drops an unterminated escape sequence after 4096 characters. Before, `ESC[9223372036854775807B` crashed on overflow and `ESC[99999999C` allocated without limit. The Engine.IO ping interval/timeout are clamped to 25 ms…5 min (`Int.max` overflowed and crashed; 0 spun the watchdog). `LogBuffer` emits a line that grows past 64 KiB without a newline instead of buffering it forever.
+> - **Credentials on redirects.** URLSession copies request headers onto redirects, so a redirect to another host received the Cloudflare Access client secret (verified with a local two-port server). `WebSocketTransport` now follows only same-origin redirects (or http → https on the same host and port) through `RedirectPolicy`; other redirects stop at the 3xx, which `HandshakeFailure` already explains (Cloudflare Access login). The transport's session is invalidated on close.
+> - **Header injection.** `HTTPHeader` validates names (RFC 9110 token) and values (no CR/LF/NUL/control characters, ≤ 8 KiB). Invalid headers are never put on a request, and the server form doesn't accept a Client ID / Secret containing a line break.
+> - **Addresses.** `ServerAddress.normalize` (DeckhandKit, tested) replaces the app's normaliser. It refuses `user:pass@` URLs (they'd be stored in plain text in SwiftData/CloudKit) and drops query and fragment.
+> - **Secret lifecycle.** `ServerStore.save` deletes header values for removed endpoints, or ones whose preset no longer sends them. Before, removing the remote address left the Cloudflare secret in the Keychain. Deleting a server also removes its finished Activity entries (their output can contain anything a container printed) and their delivered notifications. Sign Out already deleted the token and snapshot.
+> - **Logs and files.** The StackDetail logger hashes stack names and keeps error text private. The Activity history is excluded from backups, and snapshots are written with `completeUntilFirstUserAuthentication` on iOS.
+> - **macOS sandbox.** Removed the unused `ENABLE_USER_SELECTED_FILES` (read-only user-selected files). The app keeps only outgoing network connections.
+>
+> **Reviewed and kept:**
+> - Keychain items use `AfterFirstUnlock` (`…ThisDeviceOnly` when not syncing). `WhenUnlocked` would break actions that finish in the background while the phone is locked. Reads match either sync state; the data-protection keychain is used on macOS.
+> - ATS keeps `NSAllowsArbitraryLoads` (plan 4.4: self-hosted Dockge often runs on plain http), with the existing warning for non-local http. TLS validation is never overridden; there's no custom trust handling.
+> - The Dockge password is only held in view state for the login call. The JWT is in the Keychain; nothing secret is in UserDefaults (selected server, pins, appearance only).
+> - Notification taps carry only an activity UUID; there are no URL schemes. "Open Port" only builds URLs from numeric ports.
+> - Sharing logs, compose.yaml and Activity output is always user-initiated (share sheet). .env values stay masked until revealed.
+> - JSON parsing uses `JSONDecoder` (nesting depth limited by Foundation); WebSocket messages are capped at 16 MiB.
+>
+> **Not fixed (by design or low risk):**
+> - Turning iCloud Keychain sync off re-saves items as device-only, which deletes the synced copies on the user's other devices (they'll ask to sign in again). That's inherent to iCloud Keychain.
+> - Keychain items survive an app reinstall. Wiping "orphans" on first launch could delete synced credentials still in use by other devices, so it isn't done.
+> - `PollingTransport` (Linux only: CI and the future companion) has no redirect guard. corelibs' delegate API differs, and no secrets are used there today.
+
 ## 12. Still open
 
 - Telemetry / crash reporting: none in v1; revisit before a public release.

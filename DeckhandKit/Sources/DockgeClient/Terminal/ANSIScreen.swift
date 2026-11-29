@@ -5,6 +5,14 @@
 /// save/restore cursor (ESC 7/8). Colours (SGR), OSC titles and private modes are dropped.
 /// Escape sequences split across `feed` calls are handled.
 public struct ANSIScreen: Sendable {
+    /// Characters kept per line; the rest of a longer line is dropped. Also bounds cursor
+    /// movement, so a hostile server can't make the screen allocate without limit.
+    public static let maxColumns = 4_096
+    /// Longest escape sequence buffered while waiting for its end; longer ones are discarded.
+    static let maxPendingEscape = 4_096
+    /// Largest numeric parameter honoured in a CSI sequence.
+    static let maxParameter = 10_000
+
     /// Lines kept before the oldest are dropped.
     public let maxLines: Int
     /// Height used to interpret absolute positioning (`CSI H`) and screen erases.
@@ -42,7 +50,8 @@ public struct ANSIScreen: Sendable {
             switch scalar {
             case "\u{1B}":
                 guard let consumed = escape(input, from: i) else {
-                    pending = Array(input[i...]) // incomplete; wait for more
+                    // Incomplete: wait for more, unless it's grown implausibly long (then drop it).
+                    if input.count - i <= Self.maxPendingEscape { pending = Array(input[i...]) }
                     return
                 }
                 i += consumed
@@ -106,21 +115,22 @@ public struct ANSIScreen: Sendable {
         let numbers = params.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) }
         func arg(_ index: Int, default value: Int) -> Int {
             guard index < numbers.count, let number = numbers[index] else { return value }
-            return number
+            return min(max(0, number), Self.maxParameter)
         }
         let n = max(1, arg(0, default: 1))
         switch final {
         case "A": row = max(screenTop, row - n)
-        case "B": row += n; ensureRow()
-        case "C": col += n
+        case "B": moveDown(n)
+        case "C": col = min(col + n, Self.maxColumns)
         case "D": col = max(0, col - n)
-        case "E": row += n; col = 0; ensureRow()
+        case "E": moveDown(n); col = 0
         case "F": row = max(screenTop, row - n); col = 0
-        case "G": col = n - 1
+        case "G": col = min(n - 1, Self.maxColumns)
         case "H", "f":
-            row = screenTop + max(1, arg(0, default: 1)) - 1
-            col = max(1, arg(1, default: 1)) - 1
+            row = min(screenTop + max(1, arg(0, default: 1)) - 1, lowestRow)
+            col = min(max(1, arg(1, default: 1)) - 1, Self.maxColumns)
             ensureRow()
+            trim()
         case "K":
             ensureRow()
             switch arg(0, default: 0) {
@@ -153,6 +163,15 @@ public struct ANSIScreen: Sendable {
 
     private var screenTop: Int { max(0, rows.count - screenRows) }
 
+    /// The lowest row the cursor may move to: one screen below the last written line.
+    private var lowestRow: Int { rows.count - 1 + screenRows }
+
+    private mutating func moveDown(_ n: Int) {
+        row = min(row + n, lowestRow)
+        ensureRow()
+        trim()
+    }
+
     private mutating func ensureRow() {
         while rows.count <= row { rows.append([]) }
     }
@@ -165,6 +184,7 @@ public struct ANSIScreen: Sendable {
     }
 
     private mutating func put(_ scalar: Unicode.Scalar) {
+        guard col < Self.maxColumns else { return }
         ensureRow()
         if col > rows[row].count {
             rows[row].append(contentsOf: repeatElement(" ", count: col - rows[row].count))

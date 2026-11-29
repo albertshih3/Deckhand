@@ -159,6 +159,7 @@ final class AppModel {
         await sessions[id]?.logout()
         try? store.delete(id: id)
         favorites.removeAll(server: id)
+        actions.removeHistory(server: id)
         reload()
     }
 
