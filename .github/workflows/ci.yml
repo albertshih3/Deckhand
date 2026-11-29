@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: Deckhand.xcodeproj
+  XCB_FLAGS: CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= -skipPackagePluginValidation -skipMacroValidation
+
+jobs:
+  kit-tests:
+    name: kit-tests
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci/select-xcode.sh
+      - name: swift test
+        working-directory: DeckhandKit
+        run: swift test
+
+  ios:
+    name: ios
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci/select-xcode.sh
+      - id: sim
+        run: scripts/ci/ios-sim-destination.sh >> "$GITHUB_OUTPUT"
+      - name: Build and unit test
+        run: |
+          xcodebuild test -project "$PROJECT" -scheme Deckhand \
+            -destination "id=${{ steps.sim.outputs.id }}" \
+            -only-testing:DeckhandTests $XCB_FLAGS
+
+  macos:
+    name: macos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci/select-xcode.sh
+      - name: Build (macOS)
+        run: |
+          xcodebuild build -project "$PROJECT" -scheme Deckhand \
+            -destination "generic/platform=macOS" $XCB_FLAGS
+
+  watchos:
+    name: watchos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci/select-xcode.sh
+      - name: Build (watchOS)
+        run: |
+          xcodebuild build -project "$PROJECT" -scheme "Deckhand Watch App" \
+            -destination "generic/platform=watchOS Simulator" $XCB_FLAGS
+
+  ui-tests:
+    name: ui-tests
+    # Slow: only on promotion PRs (into staging / main) and manual runs.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.base_ref == 'staging' || github.base_ref == 'main'))
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci/select-xcode.sh
+      - id: sim
+        run: scripts/ci/ios-sim-destination.sh >> "$GITHUB_OUTPUT"
+      - name: UI tests
+        run: |
+          xcodebuild test -project "$PROJECT" -scheme Deckhand \
+            -destination "id=${{ steps.sim.outputs.id }}" \
+            -only-testing:DeckhandUITests $XCB_FLAGS

@@ -1,0 +1,67 @@
+# Contributing to Deckhand
+
+## Branches
+
+| Branch    | Purpose                    | Protection |
+|-----------|----------------------------|------------|
+| `main`    | Released / shippable code  | PR only, merge commit only, all CI required (incl. UI tests), branch must be up to date, conversations resolved, **no bypass** |
+| `staging` | Pre-release verification   | PR only (from `develop`), merge commit only, all CI required; admin may bypass |
+| `develop` | Integration — loosest      | Direct pushes OK; no force-push or deletion |
+
+All three branches block deletion and force-pushes. `v*` tags cannot be moved or deleted.
+
+## Flow
+
+```
+feature/* ──PR (squash)──▶ develop ──PR (merge)──▶ staging ──PR (merge)──▶ main
+                                └────────PR (merge), staging skipped──────────▶ main
+hotfix/* (from main) ──PR (merge)──▶ main
+```
+
+- Work on `feature/*`, `fix/*`, `chore/*` branches off `develop`, or commit straight to `develop` for small things.
+- **Squash** PRs into `develop`. **Merge commit** (never squash) for promotions into `staging` / `main` — squashing promotions breaks shared history.
+- `develop → main` directly is allowed; `staging` is kept in sync automatically.
+- PRs into `staging` must come from `develop`; PRs into `main` must come from `develop`, `staging`, or `hotfix/*` (enforced by the `source-branch` check).
+
+### Automatic sync
+
+On every push to `main`, the **Sync branches** workflow fast-forwards `staging` and `develop` to `main`.
+If `develop` has diverged it merges `main` into it; if that conflicts (or `staging` diverged) it opens a `main → <branch>` PR — merge it with a merge commit.
+
+## PR titles
+
+PRs into `develop` are squashed, so the **PR title becomes the commit message** and must follow [Conventional Commits](https://www.conventionalcommits.org):
+
+```
+type(scope)?: summary
+```
+
+Types: `feat`, `fix`, `chore`, `refactor`, `test`, `docs`, `ci`, `perf`, `build`. Example: `fix(kit): reconnect socket on wake`.
+Promotion PRs are exempt — title them `Release: develop → main`.
+
+## CI
+
+| Check | Runs on | Required for |
+|---|---|---|
+| `kit-tests` | every PR | staging, main |
+| `ios` (build + `DeckhandTests`) | every PR | staging, main |
+| `macos` (build) | every PR | staging, main |
+| `watchos` (build) | every PR | staging, main |
+| `ui-tests` (`DeckhandUITests`) | PRs into staging / main | staging, main |
+| `source-branch` | every PR | staging, main |
+| `pr-title` | PRs into develop | advisory |
+
+CI also runs on pushes to `develop` (advisory) and can be triggered manually (Actions → CI → Run workflow).
+
+## Releases
+
+Manual for now. When a build from `main` goes to TestFlight / the App Store:
+
+1. Bump `MARKETING_VERSION` in Xcode (via a PR).
+2. Tag the commit on `main`: `git tag v0.3.0 && git push origin v0.3.0`.
+
+Tags are immutable once pushed.
+
+## Dependencies
+
+Dependabot opens weekly PRs into `develop` for Swift packages and GitHub Actions.

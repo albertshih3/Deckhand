@@ -1,0 +1,20 @@
+* text=auto
+
+# Swift / Xcode text files: normalize to LF
+*.swift text eol=lf
+*.plist text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.xcscheme text eol=lf
+*.xcworkspacedata text eol=lf
+*.xcproj text eol=lf
+*.pbxproj text eol=lf
+
+# Generated lockfiles: collapse in PR diffs
+Package.resolved linguist-generated=true
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.pdf binary

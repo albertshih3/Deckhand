@@ -1,0 +1,44 @@
+name: PR checks
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  source-branch:
+    name: source-branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce promotion path
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          case "$BASE" in
+            main)
+              [[ "$SAME_REPO" == "true" ]] && [[ "$HEAD" == "develop" || "$HEAD" == "staging" || "$HEAD" == hotfix/* ]] && exit 0
+              echo "::error::PRs into main must come from develop, staging, or hotfix/* (got '$HEAD')"; exit 1 ;;
+            staging)
+              [[ "$SAME_REPO" == "true" ]] && [[ "$HEAD" == "develop" || "$HEAD" == "main" ]] && exit 0
+              echo "::error::PRs into staging must come from develop (or main for a back-merge) (got '$HEAD')"; exit 1 ;;
+            *)
+              echo "No source restriction for $BASE" ;;
+          esac
+
+  pr-title:
+    name: pr-title
+    if: github.base_ref == 'develop' && github.head_ref != 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conventional Commit title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|chore|refactor|test|docs|ci|perf|build)(\([a-z0-9._/-]+\))?!?: .+'
+          if [[ "$TITLE" =~ $re ]]; then echo "OK: $TITLE"; exit 0; fi
+          echo "::error::PR title must follow Conventional Commits, e.g. 'feat(watch): add haptics' (got: '$TITLE')"
+          exit 1

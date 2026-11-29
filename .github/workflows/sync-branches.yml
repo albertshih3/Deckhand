@@ -1,0 +1,66 @@
+name: Sync branches
+
+# After anything lands on main, bring staging and develop up to date.
+# Fast-forward when possible; otherwise merge (develop) or open a PR (staging).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-branches
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sync staging and develop with main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          open_pr() {
+            local base=$1
+            if [[ -z "$(gh pr list --base "$base" --head main --state open --json number -q '.[].number')" ]]; then
+              gh pr create --base "$base" --head main \
+                --title "chore: sync main into $base" \
+                --body "Automated back-merge: $base could not be fast-forwarded to main. Merge with a merge commit (not squash)."
+            else
+              echo "Sync PR main -> $base already open"
+            fi
+          }
+
+          for branch in staging develop; do
+            if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+              echo "No $branch branch; skipping"; continue
+            fi
+            if git merge-base --is-ancestor origin/main "origin/$branch"; then
+              echo "$branch already contains main"
+            elif git merge-base --is-ancestor "origin/$branch" origin/main; then
+              echo "Fast-forwarding $branch to main"
+              git push origin "origin/main:refs/heads/$branch"
+            elif [[ "$branch" == "develop" ]]; then
+              echo "develop has diverged; merging main into it"
+              git checkout -B develop origin/develop
+              if git merge --no-ff origin/main -m "chore: sync main into develop"; then
+                git push origin develop
+              else
+                git merge --abort
+                open_pr develop
+              fi
+            else
+              open_pr "$branch"
+            fi
+          done
