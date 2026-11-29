@@ -26,6 +26,30 @@ public enum Dockge {
     }
 
     /// Compares dotted numeric versions (`"1.10.0" > "1.9.2"`). Pre-release suffixes are ignored.
+    /// How a server's version relates to the one Deckhand is tested with. Patch releases of
+    /// the supported minor version count as supported.
+    public enum VersionSupport: Sendable, Hashable {
+        case supported
+        /// Newer than tested: things may have changed.
+        case newer(String)
+        /// Older than supported: Deckhand may use calls it doesn't have.
+        case older(String)
+        case unknown
+
+        public init(version: String?) {
+            guard let version, !version.isEmpty else { self = .unknown; return }
+            func minor(_ version: String) -> String {
+                let core = version.split(separator: "-").first.map(String.init) ?? version
+                return core.split(separator: ".").prefix(2).joined(separator: ".")
+            }
+            if minor(version) == minor(Dockge.supportedVersion) {
+                self = .supported
+            } else {
+                self = Dockge.compare(version, Dockge.supportedVersion) == .orderedDescending ? .newer(version) : .older(version)
+            }
+        }
+    }
+
     public static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
         func parts(_ version: String) -> [Int] {
             let core = version.split(separator: "-").first.map(String.init) ?? version

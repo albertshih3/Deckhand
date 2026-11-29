@@ -62,10 +62,14 @@ struct ActivityRow: View {
         HStack(alignment: activity.isRunning ? .top : .center, spacing: 12) {
             icon.frame(width: 24)
             VStack(alignment: .leading, spacing: activity.isRunning ? 10 : 2) {
-                Text(activity.isRunning ? activity.action.inProgressTitle(for: activity.key.ref.name) : activity.title)
+                Text(activity.isRunning || activity.outcome == .interrupted ? activity.action.inProgressTitle(for: activity.key.ref.name) : activity.title)
                     .font(.body)
                 if activity.isRunning {
                     ActionProgressBar(status: activity.status, fraction: activity.progress.fraction)
+                } else if activity.outcome == .interrupted {
+                    Text("Checking result…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 } else {
                     Text("\(activity.serverName) · \(activity.startedAt.formatted(.relative(presentation: .named)))")
                         .font(.subheadline)
@@ -90,6 +94,9 @@ struct ActivityRow: View {
         case .interrupted:
             Image(systemName: "arrow.triangle.2.circlepath.circle.fill").foregroundStyle(.orange)
                 .accessibilityLabel("Still running on the server")
+        case .unknown:
+            Image(systemName: "questionmark.circle.fill").foregroundStyle(.secondary)
+                .accessibilityLabel("Result unknown")
         }
     }
 }
@@ -140,8 +147,11 @@ struct ActivityDetailView: View {
             Label(message, systemImage: "xmark.octagon.fill")
                 .foregroundStyle(.red)
         case .interrupted:
-            Label("The connection dropped before Dockge replied. The action keeps running on your server; check the stack's status.", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+            Label("The connection dropped before Dockge replied. The action keeps running on your server; Deckhand will check the result when it reconnects.", systemImage: "arrow.triangle.2.circlepath.circle.fill")
                 .foregroundStyle(.orange)
+        case .unknown:
+            Label("Deckhand couldn't confirm how this action ended. Check the stack's status.", systemImage: "questionmark.circle.fill")
+                .foregroundStyle(.secondary)
         }
     }
 }

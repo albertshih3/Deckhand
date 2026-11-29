@@ -11,7 +11,7 @@ final class AppModel {
     enum Mode { case live, mock, preview }
 
     let mode: Mode
-    let actions = ActionCenter()
+    let actions: ActionCenter
     let favorites = FavoritesStore()
 
     /// Set when a notification is tapped; the Activity tab opens it.
@@ -45,6 +45,11 @@ final class AppModel {
 
     init(mode: Mode) {
         self.mode = mode
+        switch mode {
+        case .live: actions = ActionCenter(store: ActivityStore())
+        case .mock: actions = ActionCenter(store: ActivityStore(fileName: "activity-demo.json"))
+        case .preview: actions = ActionCenter()
+        }
         let preferences = DeckhandPreferences()
         var warning: String?
         let container: ModelContainer
@@ -177,6 +182,14 @@ final class AppModel {
     func sceneBecameActive() {
         isInBackground = false
         for session in allSessions { session.start() }
+        reconcileInterruptedActions()
+    }
+
+    /// Checks how actions that were interrupted (or running when Deckhand quit) ended.
+    func reconcileInterruptedActions() {
+        for session in allSessions where actions.needsReconciliation(server: session.id) {
+            Task { await actions.reconcile(in: session) }
+        }
     }
 
     /// Disconnects idle servers. Servers with an action in flight stay connected (the
@@ -224,6 +237,10 @@ final class AppModel {
             notifier.notify(title: activity.title, body: activity.serverName, activity: activity.id, server: activity.key.server, failed: false)
         case .failed(let message):
             notifier.notify(title: activity.action.failureTitle(for: stack), body: message, activity: activity.id, server: activity.key.server, failed: true)
+        case .unknown:
+            notifier.notify(title: String(localized: "Check \(stack)"),
+                            body: String(localized: "Deckhand couldn't confirm how the action ended on \(activity.serverName)."),
+                            activity: activity.id, server: activity.key.server, failed: false)
         case .interrupted:
             notifier.notify(title: String(localized: "\(stack) is still running an action"),
                             body: String(localized: "Deckhand lost the connection, but the action continues on \(activity.serverName)."),

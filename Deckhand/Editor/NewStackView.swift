@@ -9,6 +9,7 @@ struct NewStackSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var agent = ""
     @State private var showEditor = false
     @FocusState private var nameFocused: Bool
 
@@ -37,6 +38,16 @@ struct NewStackSheet: View {
                         Text("Lowercase letters, numbers, - and _. It's also the stack's folder name on the server.")
                     }
                 }
+                if session.agents.count > 1 {
+                    Section {
+                        Picker("Create On", selection: $agent) {
+                            ForEach(session.agents, id: \.endpoint) { info in
+                                Text(info.endpoint.isEmpty ? session.config.name : ((info.name ?? "").isEmpty ? info.endpoint : info.name ?? info.endpoint))
+                                    .tag(info.endpoint)
+                            }
+                        }
+                    }
+                }
             }
             .groupedListStyle()
             .navigationTitle("New Stack")
@@ -53,13 +64,13 @@ struct NewStackSheet: View {
             .navigationDestination(isPresented: $showEditor) {
                 StackEditorView(
                     session: session,
-                    ref: StackRef(agent: "", name: name),
+                    ref: StackRef(agent: agent, name: name),
                     isNew: true,
                     composeYAML: StackTemplate.starterCompose,
                     composeENV: StackTemplate.starterEnv,
                     onCancel: { dismiss() },
                     onSaved: {
-                        onCreated(StackRef(agent: "", name: name))
+                        onCreated(StackRef(agent: agent, name: name))
                         dismiss()
                     }
                 )
@@ -87,7 +98,7 @@ struct NewStackSheet: View {
         if !StackRef.isValidName(name) {
             return String(localized: "Use only lowercase letters, numbers, - and _.")
         }
-        if session.stacks.contains(where: { $0.agent.isEmpty && $0.name == name }) {
+        if session.stacks.contains(where: { $0.agent == agent && $0.name == name }) {
             return String(localized: "A stack named “\(name)” already exists.")
         }
         return nil

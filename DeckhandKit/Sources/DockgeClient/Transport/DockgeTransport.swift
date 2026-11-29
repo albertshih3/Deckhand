@@ -70,7 +70,7 @@ public actor WebSocketTransport: DockgeTransport {
 
     private func mapError(_ error: any Error, task: URLSessionWebSocketTask) -> DockgeError {
         if let http = task.response as? HTTPURLResponse, http.statusCode != 101 {
-            return .handshakeRejected(statusCode: http.statusCode)
+            return HandshakeFailure.classify(statusCode: http.statusCode, headers: http.allHeaderFields, url: http.url)
         }
         return .disconnected(error.localizedDescription)
     }

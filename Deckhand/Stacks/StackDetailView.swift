@@ -13,6 +13,8 @@ struct StackDetailView: View {
     @State private var loadError: String?
     @State private var confirmDown = false
     @State private var confirmDownFromMenu = false
+    @State private var confirmStop = false
+    @State private var confirmStopFromMenu = false
     @State private var stats: [String: ContainerStats] = [:]
     @State private var confirmDelete = false
     @State private var deleteConfirmation = ""
@@ -27,11 +29,11 @@ struct StackDetailView: View {
             // section's rounded corners, which cut off the status symbol and the tiles' shadows.
             Section {
             } header: {
-                VStack(alignment: .leading, spacing: 14) {
-                    StackHeader(status: status, runningAction: runningAction, isManaged: summary?.isManagedByDockge ?? true)
-                    ActionTiles(status: status, isBusy: runningAction != nil, isConnected: session.isConnected) { action in
-                        run(action)
-                    }
+                ActionTiles(status: status, isBusy: runningAction != nil, isConnected: session.isConnected) { action in
+                    if action == .stop { confirmStop = true } else { run(action) }
+                }
+                .confirmationDialog("Stop \(ref.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
+                    Button("Stop", role: .destructive) { run(.stop) }
                 }
                 .textCase(nil)
                 .foregroundStyle(.primary)
@@ -49,6 +51,7 @@ struct StackDetailView: View {
             }
 
             ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
+                            host: session.resolution?.endpoint.url.host(),
                             canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
                 runService(action, service)
             }
@@ -111,6 +114,7 @@ struct StackDetailView: View {
         }
         .groupedListStyle()
         .navigationTitle(ref.name)
+        .navigationSubtitle(headerSubtitle)
         .toolbar {
             ToolbarItem(placement: .trailingAction) {
                 Button("Edit") { editing = EditRequest(file: .compose) }
@@ -119,7 +123,11 @@ struct StackDetailView: View {
             ToolbarItem(placement: .trailingAction) {
                 Menu {
                     StackActionMenu(status: status, isPinned: isPinned, disabled: runningAction != nil || !session.isConnected) { action in
-                        if action == .down { confirmDownFromMenu = true } else { run(action) }
+                        switch action {
+                        case .down: confirmDownFromMenu = true
+                        case .stop: confirmStopFromMenu = true
+                        default: run(action)
+                        }
                     } onTogglePin: {
                         favorites.toggle(ref, server: session.id)
                     }
@@ -130,6 +138,9 @@ struct StackDetailView: View {
                     Button("Stop and Remove", role: .destructive) { run(.down) }
                 } message: {
                     Text("The stack's files are kept, so you can deploy it again later.")
+                }
+                .confirmationDialog("Stop \(ref.name)?", isPresented: $confirmStopFromMenu, titleVisibility: .visible) {
+                    Button("Stop", role: .destructive) { run(.stop) }
                 }
             }
         }
@@ -224,6 +235,13 @@ struct StackDetailView: View {
         actions.running.first { $0.key == ActionCenter.Key(server: session.id, ref: ref) }
     }
     private var isPinned: Bool { favorites.isPinned(ref, server: session.id) }
+
+    /// Under the stack's name: what it's doing, or its status.
+    private var headerSubtitle: String {
+        var text = runningAction?.progressTitle ?? status.title(health: session.health[ref])
+        if summary?.isManagedByDockge == false { text += " · " + String(localized: "Not managed by Dockge") }
+        return text
+    }
     private var canEdit: Bool {
         detail != nil && session.isConnected && runningAction == nil && (summary?.isManagedByDockge ?? true)
     }
@@ -282,31 +300,6 @@ struct StackDetailView: View {
         }
     }
 
-}
-
-/// Big status line at the top of a stack.
-private struct StackHeader: View {
-    let status: StackStatus
-    let runningAction: StackAction?
-    let isManaged: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: runningAction == nil ? status.symbol : "arrow.triangle.2.circlepath")
-                .foregroundStyle(runningAction == nil ? AnyShapeStyle(status.color) : AnyShapeStyle(.tint))
-                .symbolEffect(.rotate, isActive: runningAction != nil)
-            Text(runningAction?.progressTitle ?? status.title)
-                .contentTransition(.numericText())
-                .animation(.smooth, value: runningAction?.progressTitle ?? status.title)
-            if !isManaged {
-                Text("· Not managed by Dockge")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .font(.headline)
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-    }
 }
 
 /// Large tappable actions in the style of the Contacts / Phone header buttons.
@@ -399,6 +392,8 @@ private struct ServicesSection: View {
     let statuses: [String: [ServiceContainerStatus]]
     let stats: [String: ContainerStats]
     let stackName: String
+    /// The server's host name, for opening published ports.
+    let host: String?
     /// Per-service start/stop/restart; only Dockge versions newer than 1.5.0 support it.
     let canControl: Bool
     let perform: (String, StackAction) -> Void
@@ -408,9 +403,12 @@ private struct ServicesSection: View {
         if !names.isEmpty {
             Section("Services") {
                 ForEach(names, id: \.self) { name in
+                    let service = overview.services.first(where: { $0.name == name })
                     ServiceRow(
                         name: name,
-                        image: overview.services.first(where: { $0.name == name })?.image,
+                        image: service?.image,
+                        ports: service?.ports.compactMap(PublishedPort.init) ?? [],
+                        host: host,
                         state: ServiceState(raw: statuses[name]?.first?.status ?? ""),
                         stats: stats(for: name),
                         canControl: canControl
@@ -436,6 +434,8 @@ private struct ServicesSection: View {
 private struct ServiceRow: View {
     let name: String
     let image: String?
+    let ports: [PublishedPort]
+    let host: String?
     let state: ServiceState
     let stats: ContainerStats?
     let canControl: Bool
@@ -453,6 +453,12 @@ private struct ServiceRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                if !ports.isEmpty {
+                    Text(ports.map(\.description).joined(separator: ", "))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 if let usage {
                     Text(usage)
                         .font(.caption.monospacedDigit())
@@ -462,9 +468,17 @@ private struct ServiceRow: View {
                 }
             }
             Spacer(minLength: 8)
-            Text(state.title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Group {
+                if let healthSymbol = state.healthSymbol {
+                    Label(state.title, systemImage: healthSymbol)
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(state.color)
+                } else {
+                    Text(state.title)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
             if canControl {
                 Menu {
                     controls
@@ -480,6 +494,13 @@ private struct ServiceRow: View {
         .accessibilityElement(children: .combine)
         .contextMenu {
             if canControl { controls }
+            if let host {
+                ForEach(ports, id: \.self) { port in
+                    if let url = port.url(host: host) {
+                        Link(destination: url) { Label("Open Port \(port.published)", systemImage: "safari") }
+                    }
+                }
+            }
         }
     }
 
