@@ -52,17 +52,20 @@ final class SmokeTests: XCTestCase {
     @MainActor
     func testStackListAndSearch() throws {
         let app = launch()
-        for name in ["immich", "jellyfin", "uptime-kuma", "paperless", "homepage"] {
-            XCTAssertTrue(stackRow(name, in: app).waitForExistence(timeout: 10), "\(name) is missing")
-        }
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(stackRow("immich", in: app).waitForExistence(timeout: 10), "immich is missing")
         XCTAssertTrue(app.staticTexts["Running"].exists, "No Running section")
+        // Rows below the fold (under the overview tiles and Updates Available) appear as the list scrolls.
+        for name in ["jellyfin", "uptime-kuma", "paperless", "homepage"] {
+            for _ in 0..<4 where !stackRow(name, in: app).waitForExistence(timeout: 2) { list.swipeUp() }
+            XCTAssertTrue(stackRow(name, in: app).exists, "\(name) is missing")
+        }
         XCTAssertTrue(app.staticTexts["Stopped"].exists, "No Stopped section")
 
         // The search field sits above the list until you pull down.
         let search = app.searchFields.firstMatch
         // Pull the list (not a row: the overview tiles can take the gesture) until it shows.
-        let list = app.collectionViews.firstMatch
-        for _ in 0..<3 where !search.waitForExistence(timeout: 2) { list.swipeDown() }
+        for _ in 0..<6 where !search.waitForExistence(timeout: 2) { list.swipeDown() }
         XCTAssertTrue(search.waitForExistence(timeout: 5), "No search field")
         search.tap()
         search.typeText("jelly")
