@@ -20,9 +20,12 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # Optional deploy key listed as a bypass actor on the staging ruleset.
+          # Without it, staging is synced via an auto-opened PR instead of a fast-forward.
+          ssh-key: ${{ secrets.SYNC_DEPLOY_KEY }}
       - name: Sync staging and develop with main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,7 +53,7 @@ jobs:
               echo "$branch already contains main"
             elif git merge-base --is-ancestor "origin/$branch" origin/main; then
               echo "Fast-forwarding $branch to main"
-              git push origin "origin/main:refs/heads/$branch"
+              git push origin "origin/main:refs/heads/$branch" || open_pr "$branch"
             elif [[ "$branch" == "develop" ]]; then
               echo "develop has diverged; merging main into it"
               git checkout -B develop origin/develop
