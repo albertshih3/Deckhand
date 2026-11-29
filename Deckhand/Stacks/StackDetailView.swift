@@ -132,6 +132,8 @@ struct StackDetailView: View {
             }
         }
         .groupedListStyle()
+        // Opening a stack directly (iPhone, a new window) skips the list, which also checks.
+        .task(id: session.isConnected && session.hasReceivedStackList) { await model.updates.checkIfDue(session) }
         .navigationTitle(ref.name)
         .navigationSubtitle(headerSubtitle)
         .toolbar {
@@ -551,9 +553,13 @@ private struct ServiceRow: View {
                         .truncationMode(.middle)
                 }
                 if hasUpdate {
-                    Label("Update Available", systemImage: "arrow.down.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tint)
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .accessibilityHidden(true)
+                        Text("Update Available")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tint)
                 }
                 if !ports.isEmpty {
                     Text(ports.map(\.description).joined(separator: ", "))

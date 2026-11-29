@@ -125,6 +125,17 @@ final class SmokeTests: XCTestCase {
         return app
     }
 
+    /// The demo reports image updates for immich and jellyfin; Update All updates both, one at a time.
+    @MainActor
+    func testUpdateAllClearsUpdates() throws {
+        let app = launch()
+        let header = app.staticTexts["Updates Available"]
+        XCTAssertTrue(header.waitForExistence(timeout: 15), "No Updates Available section")
+        app.buttons["Update All"].firstMatch.tap()
+        // Each update runs through the action center; when both finish the section goes away.
+        XCTAssertTrue(header.waitForNonExistence(timeout: 60), "Updates Available didn't clear")
+    }
+
     private func stackRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons.containing(.staticText, identifier: name).firstMatch
     }
