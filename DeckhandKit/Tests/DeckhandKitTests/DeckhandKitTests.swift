@@ -3,5 +3,5 @@ import Testing
 
 @Test func reExportsDockgeClient() {
     // DeckhandKit re-exports DockgeClient, so app targets need a single import.
-    #expect(!DockgeClient.supportedDockgeVersion.isEmpty)
+    #expect(!Dockge.supportedVersion.isEmpty)
 }
