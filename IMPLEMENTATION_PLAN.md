@@ -376,6 +376,10 @@ Notes:
 > - Tiles sit in a section header, like the stack detail's action tiles, so the list's rounded rows don't clip the glass. The grid is adaptive (`@ScaledMetric` minimum width), so it's two columns on iPhone and the iPad/Mac sidebar, and wider where there's room. VoiceOver reads each tile as one button with its count and a selected trait.
 > - No new copy: the titles reuse the list's section titles, "Partially Running" and "In Progress". `OverviewFilter` is unit-tested (DeckhandTests). Debug hook: `-DeckhandOverviewFilter running|partial|stopped|notDeployed|inProgress`.
 
+## 17. Mac Keychain without a provisioning profile (2026-11-29)
+
+> **As built:** On macOS the data-protection keychain needs an application identifier from a provisioning profile. A free Personal Team Mac build (and `swift test`) doesn't have one, so every Keychain call failed with `errSecMissingEntitlement` (-34018). The app showed "DeckhandKit.KeychainError error 1" when saving a server or signing in. `KeychainSecretStore` now probes once and, when the data-protection keychain isn't available, uses the login keychain (no iCloud sync, no access group). `KeychainError` is a `LocalizedError` with the status and its message, and cleaning up stale header values on save is best effort. `KeychainFallbackTests` exercise the real Keychain from `swift test`, which has the same restriction.
+
 ## 12. Still open
 
 - Telemetry / crash reporting: none in v1; revisit before a public release.
