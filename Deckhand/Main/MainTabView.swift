@@ -38,6 +38,9 @@ struct MainTabView: View {
         }
         #endif
         .minimizesTabBarOnScroll()
+        .onChange(of: model.openActivityRequest) { _, request in
+            if request != nil { selection = .activity }
+        }
         .sensoryFeedback(trigger: actions.completionCount) {
             actions.lastFailure != nil ? .error : .success
         }

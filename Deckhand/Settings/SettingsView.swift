@@ -43,10 +43,12 @@ struct SettingsView: View {
                     }
                 }
 
-                Section {
-                    Toggle("Sync with iCloud", isOn: Binding(get: { model.iCloudSync }, set: { model.iCloudSync = $0 }))
-                } footer: {
-                    Text("Keeps your servers and their credentials in sync across your devices through iCloud. Changes to syncing take effect the next time Deckhand opens.")
+                if AppCapabilities.iCloudSync {
+                    Section {
+                        Toggle("Sync with iCloud", isOn: Binding(get: { model.iCloudSync }, set: { model.iCloudSync = $0 }))
+                    } footer: {
+                        Text("Keeps your servers and their credentials in sync across your devices through iCloud. Changes to syncing take effect the next time Deckhand opens.")
+                    }
                 }
 
                 Section("About") {

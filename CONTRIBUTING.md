@@ -68,3 +68,19 @@ Tags are immutable once pushed.
 ## Dependencies
 
 Dependabot opens weekly PRs into `develop` for Swift packages and GitHub Actions.
+
+## Running on your iPhone
+
+1. Turn on **Developer Mode** on the iPhone (Settings → Privacy & Security → Developer Mode).
+2. Open `Deckhand.xcodeproj`, select the **Deckhand** and **Deckhand Watch App** targets → Signing & Capabilities → choose your **Team** with *Automatically manage signing*.
+3. Pick your iPhone as the run destination and press ⌘R.
+
+**Capabilities (`DECKHAND_CAPABILITIES`).** By default the app builds **without** iCloud, Push and Access Wi-Fi Information so any team works, including a free Personal Team. iCloud sync and Wi-Fi-name rules are then hidden; automatic home/remote switching falls back to checking whether the home address answers. Background updates and notifications need no special capability.
+
+With a paid developer account, enable them:
+1. In the Apple Developer portal (or Xcode's **+ Capability**), add **iCloud** (CloudKit, container `iCloud.net.hackfoundry.Deckhand`), **Push Notifications** and **Access Wi-Fi Information** to the `net.hackfoundry.Deckhand` App ID.
+2. Set the **Deckhand** target's `DECKHAND_CAPABILITIES` build setting to `YES`. This switches to `Config/Deckhand-iOS.entitlements` and tells the app at runtime.
+
+**Demo mode:** add the launch argument `-DeckhandMock` (Edit Scheme → Run → Arguments).
+
+**Background updates** (`BGContinuedProcessingTask`) only run on a real device; the simulator reports "BGTaskScheduler is not available on this platform".

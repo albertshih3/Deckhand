@@ -101,6 +101,7 @@ public final class ServerSession: Identifiable {
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var connection: DockgeConnection?
     @ObservationIgnored private var terminalSubscribers: [UUID: (terminal: String, continuation: AsyncStream<TerminalEvent>.Continuation)] = [:]
+    @ObservationIgnored private var logRetains: [StackRef: Int] = [:]
 
     public init(config: ServerConfig, dependencies: Dependencies) {
         self.id = config.id
@@ -231,6 +232,50 @@ public final class ServerSession: Identifiable {
     /// Asks Dockge to push a fresh stack list.
     public func refresh() async throws {
         try await withConnection { try await $0.requestStackList() }
+    }
+
+    // MARK: Stacks and logs
+
+    /// The stack with its compose file and `.env`.
+    ///
+    /// Dockge subscribes the connection to the stack's logs whenever it's fetched; unless
+    /// something holds the logs open (`openLogs`), this unsubscribes again so logs don't
+    /// stream for nothing.
+    public func stackDetail(_ ref: StackRef) async throws -> StackDetail {
+        let detail = try await withConnection { try await $0.stack(ref) }
+        if logRetains[ref, default: 0] == 0 {
+            try? await withConnection { try await $0.leaveLogs(ref) }
+        }
+        return detail
+    }
+
+    /// Subscribes to a stack's logs and returns what Dockge has buffered so far. Live lines
+    /// arrive on `terminal(TerminalName.combined(ref))`. Balance with `closeLogs(_:)`.
+    public func openLogs(_ ref: StackRef) async throws -> String {
+        logRetains[ref, default: 0] += 1
+        do {
+            return try await withConnection { try await $0.joinLogs(ref) }
+        } catch {
+            releaseLogs(ref)
+            throw error
+        }
+    }
+
+    /// Releases a subscription from `openLogs(_:)`; the last one unsubscribes.
+    public func closeLogs(_ ref: StackRef) async {
+        guard releaseLogs(ref) else { return }
+        try? await withConnection { try await $0.leaveLogs(ref) }
+    }
+
+    /// Whether any view holds `ref`'s logs open.
+    public func isHoldingLogs(_ ref: StackRef) -> Bool { logRetains[ref, default: 0] > 0 }
+
+    /// Returns true when the last retain was released.
+    @discardableResult
+    private func releaseLogs(_ ref: StackRef) -> Bool {
+        let count = max(0, logRetains[ref, default: 0] - 1)
+        logRetains[ref] = count == 0 ? nil : count
+        return count == 0
     }
 
     /// Output of a server-side terminal (e.g. `TerminalName.compose(ref)`) from now on.

@@ -3,6 +3,14 @@
 <plist version="1.0">
 <dict>
 	<!-- Merged with the generated Info.plist (GENERATE_INFOPLIST_FILE). Dictionaries can't be set as INFOPLIST_KEY_ build settings. -->
+	<!-- YES when built with Config/Deckhand-iOS.entitlements (iCloud, Push, Wi-Fi info); see DECKHAND_CAPABILITIES. -->
+	<key>DeckhandCapabilitiesEnabled</key>
+	<string>$(DECKHAND_CAPABILITIES)</string>
+	<!-- Actions keep running as BGContinuedProcessingTasks after the user leaves the app. -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>net.hackfoundry.Deckhand.action.*</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Self-hosted Dockge often runs on plain http (LAN IPs, Tailscale). The app warns on non-local http endpoints. -->

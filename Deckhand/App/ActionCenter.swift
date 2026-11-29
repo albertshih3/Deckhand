@@ -41,6 +41,17 @@ enum StackAction: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    func failureTitle(for stack: String) -> String {
+        switch self {
+        case .start: String(localized: "Couldn't start \(stack)")
+        case .stop: String(localized: "Couldn't stop \(stack)")
+        case .restart: String(localized: "Couldn't restart \(stack)")
+        case .update: String(localized: "Couldn't update \(stack)")
+        case .down: String(localized: "Couldn't remove containers for \(stack)")
+        case .delete: String(localized: "Couldn't delete \(stack)")
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .start: "play.fill"
@@ -85,6 +96,15 @@ final class ActionCenter {
         var title: String { action.summary(for: key.ref.name) }
     }
 
+    /// Lifecycle callbacks (background continuation, notifications), wired by `AppModel`.
+    struct Hooks {
+        var willStart: @MainActor (Activity) async -> Void = { _ in }
+        var progress: @MainActor (Activity.ID, _ fraction: Double, _ latestLine: String?) -> Void = { _, _, _ in }
+        var didFinish: @MainActor (Activity) -> Void = { _ in }
+    }
+
+    @ObservationIgnored var hooks = Hooks()
+
     private(set) var activities: [Activity] = []
     /// Changes when an action finishes; drives haptics.
     private(set) var completionCount = 0
@@ -116,12 +136,19 @@ final class ActionCenter {
         let id = activity.id
 
         let output = session.terminal(TerminalName.compose(ref))
+        await hooks.willStart(activity)
         let collector = Task { [weak self] in
             var screen = ANSIScreen(maxLines: 2_000)
+            var chunks = 0
             for await event in output {
                 guard case .output(let text) = event else { continue }
                 screen.feed(text)
+                chunks += 1
                 self?.update(id) { $0.output = screen.text }
+                // Compose doesn't report totals; approach 95% as output arrives.
+                let fraction = min(0.95, 1 - pow(0.85, Double(chunks)))
+                let latest = screen.lines.last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                self?.hooks.progress(id, fraction, latest?.trimmingCharacters(in: .whitespaces))
             }
         }
         defer { collector.cancel() }
@@ -153,6 +180,7 @@ final class ActionCenter {
         }
         completionCount += 1
         if case .failed = outcome { lastFailure = self.activity(id: id) }
+        if let finished = self.activity(id: id) { hooks.didFinish(finished) }
         return outcome
     }
 

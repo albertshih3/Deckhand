@@ -60,7 +60,7 @@ struct ServerSetupSteps: View {
             ServerAddressStep(draft: draft) { path.append(.remote) }
         case .remote:
             RemoteAccessStep(draft: draft) {
-                path.append(draft.hasLocal && draft.hasRemote ? .wifi : .test)
+                path.append(draft.hasLocal && draft.hasRemote && AppCapabilities.wifiRules ? .wifi : .test)
             }
         case .wifi:
             WiFiRuleStep(draft: draft) { path.append(.test) }
