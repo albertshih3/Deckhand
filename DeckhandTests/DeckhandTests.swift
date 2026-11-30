@@ -5,6 +5,7 @@
 //  Created by Albert Shih on 11/28/26.
 //
 
+import Foundation
 import Testing
 @testable import Deckhand
 import DeckhandKit
@@ -37,6 +38,23 @@ struct DeckhandTests {
         #expect(!OverviewFilter.notDeployed.matches(stack("a", .unknown), health: nil, isBusy: false))
         #expect(OverviewFilter.inProgress.matches(stack("a", .exited), health: nil, isBusy: true))
         #expect(!OverviewFilter.inProgress.matches(stack("a", .exited), health: nil, isBusy: false))
+    }
+}
+
+@MainActor
+@Suite struct DemoUpdatesTests {
+    /// "Explore the Demo" in the real app must use the demo registry (which reports updates),
+    /// not the live one.
+    @Test func demoServerUsesTheDemoRegistry() async {
+        let model = AppModel.preview()
+        let demo = model.demoSession!
+        #expect(model.updates(for: demo.id) !== model.updates(for: UUID()))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(demo.isConnected && demo.hasReceivedStackList), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        await model.updates(for: demo.id).check(demo)
+        #expect(model.updates(for: demo.id).stacksWithUpdates(server: demo.id).map(\.name) == ["immich", "jellyfin"])
     }
 }
 

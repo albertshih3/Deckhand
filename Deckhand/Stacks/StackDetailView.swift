@@ -60,13 +60,13 @@ struct StackDetailView: View {
                     }
 
                     ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
-                                    updatedServices: Set(model.updates.updates(for: ref, server: session.id).map(\.service)),
+                                    updatedServices: Set(model.updates(for: session.id).updates(for: ref, server: session.id).map(\.service)),
                                     host: session.resolution?.endpoint.url.host(),
                                     canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
                         runService(action, service)
                     }
 
-                    let notes = model.updates.releaseNotes(for: ref, server: session.id)
+                    let notes = model.updates(for: session.id).releaseNotes(for: ref, server: session.id)
                     if !notes.isEmpty {
                         Section("Release Notes") {
                             ForEach(notes) { ReleaseNoteRow(note: $0) }
@@ -133,7 +133,7 @@ struct StackDetailView: View {
         }
         .groupedListStyle()
         // Opening a stack directly (iPhone, a new window) skips the list, which also checks.
-        .task(id: session.isConnected && session.hasReceivedStackList) { await model.updates.checkIfDue(session) }
+        .task(id: session.isConnected && session.hasReceivedStackList) { await model.updates(for: session.id).checkIfDue(session) }
         .navigationTitle(ref.name)
         .navigationSubtitle(headerSubtitle)
         .toolbar {

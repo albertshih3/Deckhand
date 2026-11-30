@@ -13,8 +13,10 @@ final class AppModel {
     let mode: Mode
     let actions: ActionCenter
     let favorites = FavoritesStore()
-    /// Image update checks (registries + GitHub releases; the demo registry in mock mode).
-    let updates: UpdateChecker
+    /// Image update checks for saved servers (registries + GitHub releases; the demo registry in mock mode).
+    private let serverUpdates: UpdateChecker
+    /// The demo server always uses the demo registry, so it shows updates even in the real app.
+    private let demoUpdates = DeckhandRuntime.makeDemoUpdateChecker()
 
     /// Set when a notification is tapped; the Activity tab opens it.
     var openActivityRequest: ActionCenter.Activity.ID?
@@ -47,7 +49,7 @@ final class AppModel {
 
     init(mode: Mode) {
         self.mode = mode
-        updates = mode == .live ? DeckhandRuntime.makeUpdateChecker() : DeckhandRuntime.makeDemoUpdateChecker()
+        serverUpdates = mode == .live ? DeckhandRuntime.makeUpdateChecker() : DeckhandRuntime.makeDemoUpdateChecker()
         switch mode {
         case .live: actions = ActionCenter(store: ActivityStore())
         case .mock: actions = ActionCenter(store: ActivityStore(fileName: "activity-demo.json"))
@@ -189,7 +191,7 @@ final class AppModel {
         reconcileInterruptedActions()
         // Connected sessions; others check when they connect (StackListView).
         for session in allSessions where session.isConnected {
-            Task { await updates.checkIfDue(session) }
+            Task { await updates(for: session.id).checkIfDue(session) }
         }
     }
 
@@ -235,10 +237,15 @@ final class AppModel {
         )
     }
 
+    /// The update checker for a server: the demo registry for the demo, real registries otherwise.
+    func updates(for server: UUID) -> UpdateChecker {
+        server == demoSession?.id || server == DeckhandRuntime.mockServer.id ? demoUpdates : serverUpdates
+    }
+
     /// Updates every stack with an image update, one at a time, through the action center
     /// (background continuation, progress and notifications as for a single update).
     func updateAll(in session: ServerSession) async {
-        for ref in updates.stacksWithUpdates(server: session.id) {
+        for ref in updates(for: session.id).stacksWithUpdates(server: session.id) {
             guard session.isConnected, actions.runningAction(for: ref, server: session.id) == nil else { continue }
             await actions.perform(.update, on: ref, in: session)
         }
@@ -247,7 +254,8 @@ final class AppModel {
     private func actionFinished(_ activity: ActionCenter.Activity) {
         keeper.finish(activity: activity.id, success: activity.outcome == .succeeded)
         if activity.outcome == .succeeded, activity.action == .update || activity.action == .deploy {
-            Task { await updates.markUpdated(activity.key.ref, server: activity.key.server) }
+            let server = activity.key.server
+            Task { await updates(for: server).markUpdated(activity.key.ref, server: server) }
         }
         guard isInBackground else { return }
 
