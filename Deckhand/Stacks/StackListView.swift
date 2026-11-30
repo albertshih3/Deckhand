@@ -101,11 +101,11 @@ struct StackListView: View {
         .onChange(of: searchRelay?.requests) { isSearchFocused = true }
         .refreshable {
             async let stacks: Void? = try? await session.refresh()
-            async let images: Void = model.updates.check(session)
+            async let images: Void = model.updates(for: session.id).check(session)
             _ = await (stacks, images)
         }
         // Checks for image updates when connected, at most every 6 hours.
-        .task(id: session.isConnected && session.hasReceivedStackList) { await model.updates.checkIfDue(session) }
+        .task(id: session.isConnected && session.hasReceivedStackList) { await model.updates(for: session.id).checkIfDue(session) }
         .animation(.default, value: session.stacks)
         .sheet(isPresented: $showSignIn) { SignInSheet(session: session) }
         .sheet(isPresented: $showAddServer) { AddServerFlow() }
@@ -121,9 +121,9 @@ struct StackListView: View {
             }
             ToolbarItem(placement: .secondaryAction) {
                 Button("Check for Updates", systemImage: "arrow.trianglehead.2.clockwise") {
-                    Task { await model.updates.check(session) }
+                    Task { await model.updates(for: session.id).check(session) }
                 }
-                .disabled(!session.isConnected || model.updates.isChecking(session.id))
+                .disabled(!session.isConnected || model.updates(for: session.id).isChecking(session.id))
             }
         }
         #if DEBUG
@@ -231,7 +231,7 @@ struct StackListView: View {
 
     /// Stacks with image updates (hidden while a tile filter or search is active).
     private var stacksWithUpdates: [StackSummary] {
-        let refs = Set(model.updates.stacksWithUpdates(server: session.id))
+        let refs = Set(model.updates(for: session.id).stacksWithUpdates(server: session.id))
         return session.stacks.filter { refs.contains($0.ref) }
     }
 
