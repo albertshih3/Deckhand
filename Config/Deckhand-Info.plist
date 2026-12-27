@@ -11,6 +11,21 @@
 	<array>
 		<string>net.hackfoundry.Deckhand.action.*</string>
 	</array>
+	<!-- The rich Live Activity (DeckhandWidgets). -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<!-- Live Activity taps open deckhand://activity/<activity-id>. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>net.hackfoundry.Deckhand.activity</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>deckhand</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Self-hosted Dockge often runs on plain http (LAN IPs, Tailscale). The app warns on non-local http endpoints. -->

@@ -237,20 +237,22 @@ public actor MockDockge {
             } else {
                 let script = composeScript(name, agent: agent)
                 let deployed = previousStatus.map { $0 != .createdFile } ?? false
-                let blocks = (deployed ? [] : [script.pull()]) + [script.up(recreate: previousStatus == .running)]
-                runAction(name, agent: agent, verb: "up -d --remove-orphans", blocks: blocks, final: .running, ack: ack, from: id)
+                var processes: [(verb: String, frames: [[String]])] = []
+                if !deployed { processes.append(("pull", script.pull())) }
+                processes.append(("up -d --remove-orphans", script.up(recreate: previousStatus == .running)))
+                runAction(name, agent: agent, processes: processes, final: .running, ack: ack, from: id)
             }
 
-        case "startStack": await stackAction(name, agent, "up -d --remove-orphans", { [$0.up(recreate: false)] }, .running, ack, id)
-        case "stopStack": await stackAction(name, agent, "stop", { [$0.stop()] }, .exited, ack, id)
-        case "restartStack": await stackAction(name, agent, "restart", { [$0.restart()] }, .running, ack, id)
+        case "startStack": await stackAction(name, agent, "up -d --remove-orphans", { [("up -d --remove-orphans", $0.up(recreate: false))] }, .running, ack, id)
+        case "stopStack": await stackAction(name, agent, "stop", { [("stop", $0.stop())] }, .exited, ack, id)
+        case "restartStack": await stackAction(name, agent, "restart", { [("restart", $0.restart())] }, .running, ack, id)
         case "updateStack":
             let wasRunning = stacks[name]?.status == .running
-            await stackAction(name, agent, "pull", { wasRunning ? [$0.pull(), $0.up(recreate: true)] : [$0.pull()] }, wasRunning ? .running : nil, ack, id)
-        case "downStack": await stackAction(name, agent, "down", { [$0.down()] }, .createdFile, ack, id)
+            await stackAction(name, agent, "pull", { wasRunning ? [("pull", $0.pull()), ("up -d --remove-orphans", $0.up(recreate: true))] : [("pull", $0.pull())] }, wasRunning ? .running : nil, ack, id)
+        case "downStack": await stackAction(name, agent, "down", { [("down", $0.down())] }, .createdFile, ack, id)
         case "deleteStack":
             guard stacks[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
-            runAction(name, agent: agent, verb: "down", blocks: [composeScript(name, agent: agent).down()], final: nil, delete: true, ack: ack, from: id)
+            runAction(name, agent: agent, processes: [("down", composeScript(name, agent: agent).down())], final: nil, delete: true, ack: ack, from: id)
 
         case "serviceStatusList":
             guard let stack = stacks[name] else { return await ack(["ok": false, "msg": "Stack not found"]) }
@@ -321,9 +323,9 @@ public actor MockDockge {
         return nil
     }
 
-    private func stackAction(_ name: String, _ agent: String, _ verb: String, _ blocks: (ComposeScript) -> [[[String]]], _ final: StackStatus?, _ ack: @escaping @Sendable (JSONValue) async -> Void, _ id: UUID) async {
+    private func stackAction(_ name: String, _ agent: String, _ verb: String, _ processes: (ComposeScript) -> [(verb: String, frames: [[String]])], _ final: StackStatus?, _ ack: @escaping @Sendable (JSONValue) async -> Void, _ id: UUID) async {
         guard stacksByAgent[agent]?[name] != nil else { return await ack(["ok": false, "msg": "Stack not found"]) }
-        runAction(name, agent: agent, verb: verb, blocks: blocks(composeScript(name, agent: agent)), final: final, ack: ack, from: id)
+        runAction(name, agent: agent, processes: processes(composeScript(name, agent: agent)), final: final, ack: ack, from: id)
     }
 
     private func composeScript(_ name: String, agent: String = "") -> ComposeScript {
@@ -333,28 +335,41 @@ public actor MockDockge {
 
     /// Streams compose-style TTY output to the requesting connection (one frame per step,
     /// redrawn in place like compose does), then applies the result and acks.
-    private func runAction(_ name: String, agent: String = "", verb: String, blocks: [[[String]]], final: StackStatus?, delete: Bool = false,
+    ///
+    /// Like Dockge 1.5.0, each compose process runs in the same terminal and the terminal is
+    /// deleted when the process exits: `terminalJoin` then returns an empty buffer. A multi-
+    /// process action (`updateStack`) is briefly empty between `pull` and `up`.
+    private func runAction(_ name: String, agent: String = "", processes: [(verb: String, frames: [[String]])], final: StackStatus?, delete: Bool = false,
                            ack: @escaping @Sendable (JSONValue) async -> Void, from id: UUID) {
         let terminal = TerminalName.compose(StackRef(agent: agent, name: name))
         let failing = failingStacks.contains(name)
-        let frames = ComposeScript.render(failing ? Array(blocks.prefix(1)).map { Array($0.prefix(2)) } : blocks)
+        let rendered: [(verb: String, frames: [String])] = failing
+            ? Array(processes.prefix(1)).map { (verb: $0.verb, frames: ComposeScript.render([Array($0.frames.prefix(2))])) }
+            : processes.map { (verb: $0.verb, frames: ComposeScript.render([$0.frames])) }
         // `actionDuration` is the time a ten-frame action takes; bigger stacks take longer.
         let step = actionDuration / 10
         Task {
-            await self.writeTerminal(terminal, "$ docker compose \(verb)\r\n", to: id)
-            for frame in frames {
+            for (index, process) in rendered.enumerated() {
+                if index > 0 { try? await Task.sleep(for: .milliseconds(10)) }
+                // A new compose process gets a fresh terminal; Dockge deleted the last one.
+                self.terminalBuffers[terminal] = nil
+                await self.writeTerminal(terminal, "$ docker compose \(process.verb)\r\n", to: id)
+                for frame in process.frames {
+                    try? await Task.sleep(for: step)
+                    await self.writeTerminal(terminal, frame, to: id)
+                }
                 try? await Task.sleep(for: step)
-                await self.writeTerminal(terminal, frame, to: id)
-            }
-            try? await Task.sleep(for: step)
-            if failing {
-                await self.writeTerminal(terminal, "Error response from daemon: simulated failure\r\n", to: id)
-                await self.finishTerminal(terminal, exitCode: 1, to: id)
-                await ack(["ok": false, "msg": .string("Failed to \(verb), please check the terminal output for more information.")])
-                return
+                if failing {
+                    await self.writeTerminal(terminal, "Error response from daemon: simulated failure\r\n", to: id)
+                    await self.finishTerminal(terminal, exitCode: 1, to: id)
+                    self.terminalBuffers[terminal] = nil
+                    await ack(["ok": false, "msg": .string("Failed to \(process.verb), please check the terminal output for more information.")])
+                    return
+                }
+                await self.finishTerminal(terminal, exitCode: 0, to: id)
+                self.terminalBuffers[terminal] = nil
             }
             self.apply(name, agent: agent, final: final, delete: delete)
-            await self.finishTerminal(terminal, exitCode: 0, to: id)
             await ack(["ok": true, "msg": "Done", "msgi18n": true])
             await self.sendStackList()
         }
@@ -536,6 +551,8 @@ extension MockDockge {
                 ])),
                 Stack(name: "uptime-kuma", status: .running, composeYAML: compose([("uptime-kuma", "louislam/uptime-kuma:1")])),
                 Stack(name: "homepage", status: .createdFile, composeYAML: compose([("homepage", "ghcr.io/gethomepage/homepage:latest")])),
+                // Like TrueNAS's own Docker apps: running, but outside Dockge's stacks folder.
+                Stack(name: "ix-plex", status: .running, composeYAML: compose([("plex", "plexinc/pms-docker:latest")], ports: ["plex": "32400:32400"]), isManagedByDockge: false),
             ],
             actionDuration: actionDuration
         )

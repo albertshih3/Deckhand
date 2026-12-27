@@ -17,7 +17,7 @@ extension ComposeProgress {
                 String(localized: "Pulling image…")
             }
         case .downloading:
-            String(localized: "Downloading layers… \((downloadFraction ?? 0).formatted(.percent.precision(.fractionLength(0))))")
+            String(localized: "Downloading layers…")
         case .extracting:
             String(localized: "Extracting…")
         case .creating:

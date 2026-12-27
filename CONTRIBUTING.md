@@ -83,4 +83,4 @@ With a paid developer account, enable them:
 
 **Demo mode:** add the launch argument `-DeckhandMock` (Edit Scheme → Run → Arguments).
 
-**Background updates** (`BGContinuedProcessingTask`) only run on a real device; the simulator reports "BGTaskScheduler is not available on this platform".
+**Background updates.** A run of in-flight actions uses one `BGContinuedProcessingTask` (which iOS always shows as its own system card; there is no API to hide it) and one rich Live Activity provided by the embedded `DeckhandWidgets` extension. `BGContinuedProcessingTask` only runs on a real device; the simulator has no `BGTaskScheduler` and reports "BGTaskScheduler is not available on this platform". The Live Activity itself (Lock Screen, Dynamic Island and Watch Smart Stack) can be previewed and tested in the simulator, and `NSSupportsLiveActivities` is already set in `Config/Deckhand-Info.plist`. Live Activities turned off or unavailable leave the rest of the app working normally.

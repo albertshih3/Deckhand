@@ -10,11 +10,13 @@ struct FocusedStack {
     let ref: StackRef
     let status: StackStatus
     let isBusy: Bool
+    let isManaged: Bool
     let canEdit: Bool
     /// Opens the editor in the view that published this value.
     let relay: StackCommandRelay
 
-    var canAct: Bool { session.isConnected && !isBusy }
+    /// Dockge can't act on stacks outside its stacks folder.
+    var canAct: Bool { isManaged && session.isConnected && !isBusy }
 }
 
 /// Carries menu commands that a view has to handle itself (opening a sheet, focusing a field).

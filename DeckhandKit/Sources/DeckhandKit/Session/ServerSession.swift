@@ -109,6 +109,17 @@ public final class ServerSession: Identifiable {
     @ObservationIgnored private var connection: DockgeConnection?
     @ObservationIgnored private var terminalSubscribers: [UUID: (terminal: String, continuation: AsyncStream<TerminalEvent>.Continuation)] = [:]
     @ObservationIgnored private var logRetains: [StackRef: Int] = [:]
+    @ObservationIgnored private var pendingNetworkReconnect = false
+
+    /// True while this session has running, reconciling or queued work. Network path changes
+    /// are deferred until the work finishes, so an in-flight action's ack isn't dropped.
+    @ObservationIgnored public var isBusy = false {
+        didSet {
+            guard oldValue, !isBusy, pendingNetworkReconnect else { return }
+            pendingNetworkReconnect = false
+            networkDidChange()
+        }
+    }
 
     public init(config: ServerConfig, dependencies: Dependencies) {
         self.id = config.id
@@ -157,6 +168,7 @@ public final class ServerSession: Identifiable {
 
     /// Disconnects and stops reconnecting (e.g. when the app goes to the background).
     public func stop() async {
+        pendingNetworkReconnect = false
         runTask?.cancel()
         runTask = nil
         let connection = self.connection
@@ -177,10 +189,31 @@ public final class ServerSession: Identifiable {
         start()
     }
 
-    /// Call when the network path changes: the best endpoint may be different now.
+    /// Call when the network path changes: the best endpoint may be different now. While an
+    /// action is running or queued, keep the current socket (it carries the ack); reconnect
+    /// when the session stops being busy. A really dead socket still reconnects via the
+    /// existing close/heartbeat path.
     public func networkDidChange() {
         guard runTask != nil else { return }
+        if isBusy {
+            pendingNetworkReconnect = true
+            return
+        }
         reconnect()
+    }
+
+    /// Waits until connected, starting the connection loop if needed. Counts awake time
+    /// only, so a suspension doesn't use up the timeout before a reconnect is tried.
+    public func waitUntilConnected(timeout: Duration = .seconds(120), poll: Duration = .milliseconds(250)) async -> Bool {
+        let timeoutSeconds = AwakeClock.seconds(timeout)
+        var clock = AwakeClock(pollInterval: poll, now: dependencies.now)
+        while !isConnected {
+            guard clock.elapsed < timeoutSeconds, !Task.isCancelled else { return false }
+            start()
+            try? await Task.sleep(for: poll)
+            clock.tick()
+        }
+        return true
     }
 
     /// Applies an edited config (endpoints, mode) and reconnects if running.

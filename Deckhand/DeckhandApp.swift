@@ -11,6 +11,7 @@ struct DeckhandApp: App {
                 .environment(model)
                 .environment(model.actions)
                 .environment(model.favorites)
+                .environment(model.preferences)
         }
         #if os(macOS)
         .defaultSize(width: 1100, height: 740)
@@ -25,6 +26,7 @@ struct DeckhandApp: App {
                 .environment(model)
                 .environment(model.actions)
                 .environment(model.favorites)
+                .environment(model.preferences)
         }
         #if os(macOS)
         .defaultSize(width: 520, height: 680)
@@ -38,6 +40,7 @@ struct DeckhandApp: App {
                 .environment(model)
                 .environment(model.actions)
                 .environment(model.favorites)
+                .environment(model.preferences)
         }
         #endif
     }

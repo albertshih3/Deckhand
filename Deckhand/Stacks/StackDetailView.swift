@@ -1,6 +1,11 @@
 import SwiftUI
 import os
 import DeckhandKit
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 struct StackDetailView: View {
     let session: ServerSession
@@ -10,6 +15,7 @@ struct StackDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(ActionCenter.self) private var actions
     @Environment(FavoritesStore.self) private var favorites
+    @Environment(StackPreferences.self) private var preferences
     @State private var detail: StackDetail?
     @State private var services: [String: [ServiceContainerStatus]] = [:]
     @State private var loadError: String?
@@ -36,17 +42,24 @@ struct StackDetailView: View {
                 List {
                     // The header lives in a section header, not a row: rows are clipped to the
                     // section's rounded corners, which cut off the status symbol and the tiles' shadows.
-                    Section {
-                    } header: {
-                        ActionTiles(status: status, isBusy: runningAction != nil, isConnected: session.isConnected) { action in
-                            if action == .stop { confirmStop = true } else { run(action) }
+                    if isManaged {
+                        Section {
+                        } header: {
+                            ActionTiles(status: status, isBusy: runningAction != nil || isQueued, isConnected: session.isConnected) { action in
+                                if action == .stop { confirmStop = true } else { run(action) }
+                            }
+                            .confirmationDialog("Stop \(ref.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
+                                Button("Stop", role: .destructive) { run(.stop) }
+                            }
+                            .textCase(nil)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, -18)
+                            .padding(.bottom, 8)
                         }
-                        .confirmationDialog("Stop \(ref.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
-                            Button("Stop", role: .destructive) { run(.stop) }
+                    } else {
+                        Section {
+                            UnmanagedNotice()
                         }
-                        .textCase(nil)
-                        .foregroundStyle(.primary)
-                        .padding(.bottom, 8)
                     }
 
                     if let activity = currentActivity {
@@ -60,20 +73,20 @@ struct StackDetailView: View {
                     }
 
                     ServicesSection(overview: overview, statuses: services, stats: stats, stackName: ref.name,
-                                    updatedServices: Set(model.updates(for: session.id).updates(for: ref, server: session.id).map(\.service)),
+                                    updatedServices: Set(visibleUpdates.map(\.service)),
                                     host: session.resolution?.endpoint.url.host(),
-                                    canControl: session.capabilities.serviceActions && session.isConnected && runningAction == nil) { service, action in
+                                    canControl: isManaged && session.capabilities.serviceActions && session.isConnected && runningAction == nil && !isQueued) { service, action in
                         runService(action, service)
                     }
 
-                    let notes = model.updates(for: session.id).releaseNotes(for: ref, server: session.id)
+                    let notes = visibleUpdates.isEmpty ? [] : model.updates(for: session.id).releaseNotes(for: ref, server: session.id)
                     if !notes.isEmpty {
                         Section("Release Notes") {
                             ForEach(notes) { ReleaseNoteRow(note: $0) }
                         }
                     }
 
-                    if summary?.isManagedByDockge ?? true {
+                    if isManaged {
                         Section {
                             NavigationLink {
                                 LogsView(session: session, ref: ref)
@@ -84,7 +97,7 @@ struct StackDetailView: View {
                         }
                     }
 
-                    if let detail {
+                    if isManaged, let detail {
                         Section("Configuration") {
                             NavigationLink {
                                 ComposeFileView(title: detail.summary.composeFileName, text: detail.composeYAML)
@@ -116,17 +129,19 @@ struct StackDetailView: View {
                         }
                     }
 
-                    Section {
-                        RowButton("Stop and Remove Containers", role: .destructive) { confirmDown = true }
-                            .disabled(runningAction != nil || !session.isConnected || status == .createdFile)
-                            // Anchored to the button, so the dialog points at what was tapped.
-                            .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
-                                Button("Stop and Remove", role: .destructive) { run(.down) }
-                            } message: {
-                                Text("The stack's files are kept, so you can deploy it again later.")
-                            }
-                        RowButton("Delete Stack", role: .destructive) { confirmDelete = true }
-                            .disabled(runningAction != nil || !session.isConnected)
+                    if isManaged {
+                        Section {
+                            RowButton("Stop and Remove Containers", role: .destructive) { confirmDown = true }
+                                .disabled(runningAction != nil || isQueued || !session.isConnected || status == .createdFile)
+                                // Anchored to the button, so the dialog points at what was tapped.
+                                .confirmationDialog("Stop and remove the containers for \(ref.name)?", isPresented: $confirmDown, titleVisibility: .visible) {
+                                    Button("Stop and Remove", role: .destructive) { run(.down) }
+                                } message: {
+                                    Text("The stack's files are kept, so you can deploy it again later.")
+                                }
+                            RowButton("Delete Stack", role: .destructive) { confirmDelete = true }
+                                .disabled(runningAction != nil || isQueued || !session.isConnected)
+                        }
                     }
                 }
             }
@@ -143,14 +158,29 @@ struct StackDetailView: View {
             }
             ToolbarItem(placement: .trailingAction) {
                 Menu {
-                    StackActionMenu(status: status, isPinned: isPinned, disabled: runningAction != nil || !session.isConnected) { action in
-                        switch action {
-                        case .down: confirmDownFromMenu = true
-                        case .stop: confirmStopFromMenu = true
-                        default: run(action)
+                    StackActionMenu(
+                        status: status,
+                        isPinned: isPinned,
+                        disabled: runningAction != nil || isQueued || !session.isConnected,
+                        isManaged: isManaged,
+                        isHidden: isCurrentlyHidden,
+                        perform: { action in
+                            switch action {
+                            case .down: confirmDownFromMenu = true
+                            case .stop: confirmStopFromMenu = true
+                            default: run(action)
+                            }
+                        },
+                        onTogglePin: {
+                            favorites.toggle(ref, server: session.id)
+                        },
+                        onToggleHidden: {
+                            toggleHidden()
                         }
-                    } onTogglePin: {
-                        favorites.toggle(ref, server: session.id)
+                    )
+                    if isManaged {
+                        Divider()
+                        Toggle("Ignore Updates", isOn: ignoresUpdates)
                     }
                 } label: {
                     Label("More", systemImage: "ellipsis")
@@ -167,7 +197,7 @@ struct StackDetailView: View {
         }
         .refreshable { await load() }
         .focusedSceneValue(\.focusedStack, FocusedStack(session: session, ref: ref, status: status,
-                                                       isBusy: runningAction != nil, canEdit: canEdit, relay: commandRelay))
+                                                       isBusy: runningAction != nil || isQueued, isManaged: isManaged, canEdit: canEdit, relay: commandRelay))
         .onChange(of: commandRelay.editRequests) {
             if editing == nil, canEdit { editing = EditRequest(file: .compose) }
         }
@@ -222,7 +252,10 @@ struct StackDetailView: View {
             Button("Delete", role: .destructive) {
                 Task {
                     let outcome = await actions.perform(.delete, on: ref, in: session)
-                    if outcome == .succeeded { onDeleted() }
+                    if outcome == .succeeded {
+                        preferences.removeStack(ref, server: session.id)
+                        onDeleted()
+                    }
                 }
             }
             .disabled(deleteConfirmation != ref.name)
@@ -261,10 +294,36 @@ struct StackDetailView: View {
     private var summary: StackSummary? { session.stacks.first { $0.ref == ref } }
     private var status: StackStatus { summary?.status ?? .unknown }
     private var runningAction: StackAction? { actions.runningAction(for: ref, server: session.id) }
+    private var isQueued: Bool { model.isQueued(ref, server: session.id) }
     private var currentActivity: ActionCenter.Activity? {
         actions.running.first { $0.key == ActionCenter.Key(server: session.id, ref: ref) }
     }
     private var isPinned: Bool { favorites.isPinned(ref, server: session.id) }
+    private var isManaged: Bool { summary?.isManagedByDockge ?? detail?.summary.isManagedByDockge ?? true }
+
+    /// The stack's newer images, leaving out skipped digests and ignored (or hidden) stacks.
+    private var visibleUpdates: [ServiceUpdate] {
+        let all = model.updates(for: session.id).updates(for: ref, server: session.id)
+        guard !all.isEmpty else { return [] }
+        let stack = summary ?? detail?.summary ?? StackSummary(name: ref.name, status: status, isManagedByDockge: isManaged, agent: ref.agent)
+        guard preferences.showsUpdate(stack, serviceUpdates: all, server: session.id) else { return [] }
+        let skipped = preferences.skippedDigests(for: ref, server: session.id)
+        return all.filter { !skipped.contains($0.digest) }
+    }
+
+    private var isCurrentlyHidden: Bool {
+        if let summary { return preferences.isHidden(summary, server: session.id) }
+        return preferences.isExplicitlyHidden(ref, server: session.id)
+    }
+
+    private var ignoresUpdates: Binding<Bool> {
+        Binding(
+            get: { preferences.isIgnoringUpdates(ref, server: session.id) },
+            set: { value in
+                withAnimation(.snappy) { preferences.setIgnoresUpdates(value, for: ref, server: session.id) }
+            }
+        )
+    }
 
     /// Until the first load finishes, show a spinner instead of an empty screen. Not when
     /// offline or signed out: then there's nothing to wait for.
@@ -284,7 +343,7 @@ struct StackDetailView: View {
         return text
     }
     private var canEdit: Bool {
-        detail != nil && session.isConnected && runningAction == nil && (summary?.isManagedByDockge ?? true)
+        detail != nil && session.isConnected && runningAction == nil && !isQueued && isManaged
     }
 
     private struct EditRequest: Identifiable {
@@ -357,6 +416,19 @@ struct StackDetailView: View {
         return false
     }
 
+    private func toggleHidden() {
+        withAnimation(.snappy) {
+            if isCurrentlyHidden {
+                if !isManaged, preferences.hidesUnmanaged(server: session.id) {
+                    preferences.setHidesUnmanaged(false, server: session.id)
+                }
+                preferences.setHidden(false, for: ref, server: session.id)
+            } else {
+                preferences.setHidden(true, for: ref, server: session.id)
+            }
+        }
+    }
+
     private func run(_ action: StackAction) {
         Task {
             await actions.perform(action, on: ref, in: session)
@@ -386,16 +458,26 @@ private struct ActionTiles: View {
     let isBusy: Bool
     let isConnected: Bool
     let perform: (StackAction) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 10) {
-            tile(.update, color: .accentColor)
-            if status.isRunning {
-                tile(.restart, color: .orange)
-                tile(.stop, color: .red)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) { tiles }
             } else {
-                tile(.start, color: .green)
+                HStack(spacing: 10) { tiles }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var tiles: some View {
+        tile(.update, color: .accentColor)
+        if status.isRunning {
+            tile(.restart, color: .orange)
+            tile(.stop, color: .red)
+        } else {
+            tile(.start, color: .green)
         }
     }
 
@@ -404,15 +486,28 @@ private struct ActionTiles: View {
     private func tile(_ action: StackAction, color: Color) -> some View {
         let enabled = !isBusy && isConnected
         return Button { perform(action) } label: {
-            VStack(spacing: 6) {
-                Image(systemName: action.systemImage)
-                    .font(.title3)
-                    .frame(height: 24)
-                Text(action.title)
-                    .font(.caption.weight(.semibold))
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack(spacing: 10) {
+                        Image(systemName: action.systemImage)
+                            .font(.title3)
+                        Text(action.title)
+                            .font(.body.weight(.semibold))
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    VStack(spacing: 4) {
+                        Image(systemName: action.systemImage)
+                            .font(.title3)
+                            .frame(height: 22)
+                        Text(action.title)
+                            .font(.caption.weight(.semibold))
+                    }
+                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
+            .padding(.vertical, 10)
         }
         .foregroundStyle(enabled ? AnyShapeStyle(color) : AnyShapeStyle(.tertiary))
         .modifier(TileStyle(color: color, enabled: enabled))
@@ -420,32 +515,50 @@ private struct ActionTiles: View {
     }
 }
 
-/// Lightly tinted glass. The Mac draws a tinted glass button as a solid fill, so tiles there
-/// use plain glass with the colored symbol and title.
+/// Lightly tinted glass on a continuous rounded rectangle that matches the section cards.
 private struct TileStyle: ViewModifier {
     let color: Color
     let enabled: Bool
 
     func body(content: Content) -> some View {
-        #if os(macOS)
         content
             .buttonStyle(.plain)
-            .glassEffect(enabled ? .regular.tint(color.opacity(0.14)).interactive() : .regular, in: .rect(cornerRadius: 14))
-        #else
-        content.buttonStyle(.glass(enabled ? .regular.tint(color.opacity(0.14)) : .regular))
-        #endif
+            .glassEffect(enabled ? .regular.tint(color.opacity(0.14)).interactive() : .regular,
+                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// Explains why a stack Dockge doesn't manage can't be updated or controlled here.
+private struct UnmanagedNotice: View {
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Not Managed by Dockge")
+                    .font(.subheadline.weight(.semibold))
+                Text("Dockge can't update or control this stack because it was created outside Dockge's stacks folder.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: "lock.fill")
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 
 /// What a running action is doing now, with a determinate progress bar.
 struct ActivityProgressRow: View {
     let action: StackAction
+    /// A stack-specific title ("Updating immich"); otherwise the action's own title.
+    var title: String? = nil
     let status: String
     let fraction: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(action.progressTitle, systemImage: action.systemImage)
+            Label(title ?? action.progressTitle, systemImage: action.systemImage)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.tint)
             ActionProgressBar(status: status, fraction: fraction)
@@ -456,10 +569,11 @@ struct ActivityProgressRow: View {
 }
 
 /// A progress bar with the current step below it and the percentage on the trailing edge.
-/// Text changes roll in place instead of cross-fading.
+/// Status words cross-fade; numbers roll in place.
 struct ActionProgressBar: View {
     let status: String
     let fraction: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -467,8 +581,9 @@ struct ActionProgressBar: View {
                 .progressViewStyle(.linear)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(status)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .contentTransition(reduceMotion ? .identity : .opacity)
                 Spacer(minLength: 0)
                 Text(fraction.formatted(.percent.precision(.fractionLength(0))))
                     .monospacedDigit()
@@ -477,8 +592,8 @@ struct ActionProgressBar: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
-        .animation(.smooth(duration: 0.4), value: status)
-        .animation(.smooth(duration: 0.4), value: fraction)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: status)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: fraction)
     }
 }
 
@@ -504,7 +619,7 @@ private struct ServicesSection: View {
                     ServiceRow(
                         name: name,
                         image: service?.image,
-                        ports: service?.ports.compactMap(PublishedPort.init) ?? [],
+                        ports: service?.ports.compactMap { PublishedPort($0) } ?? [],
                         host: host,
                         state: ServiceState(raw: statuses[name]?.first?.status ?? ""),
                         stats: stats(for: name),
@@ -539,68 +654,42 @@ private struct ServiceRow: View {
     var hasUpdate = false
     let canControl: Bool
     let perform: (StackAction) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            StatusDot(color: state.color, label: state.title)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(name)
-                if let image {
-                    Text(image)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                if hasUpdate {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .accessibilityHidden(true)
-                        Text("Update Available")
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
+                        StatusDot(color: state.color, label: state.title)
+                            .padding(.top, 5)
+                        details
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tint)
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        statusLabel
+                        Spacer(minLength: 8)
+                        controlsMenu
+                    }
                 }
-                if !ports.isEmpty {
-                    Text(ports.map(\.description).joined(separator: ", "))
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            } else {
+                HStack(spacing: 12) {
+                    StatusDot(color: state.color, label: state.title)
+                    details
+                    Spacer(minLength: 8)
+                    statusLabel
+                    controlsMenu
                 }
-                if let usage {
-                    Text(usage)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                        .animation(.smooth, value: usage)
-                }
-            }
-            Spacer(minLength: 8)
-            Group {
-                if let healthSymbol = state.healthSymbol {
-                    Label(state.title, systemImage: healthSymbol)
-                        .labelStyle(.titleAndIcon)
-                        .foregroundStyle(state.color)
-                } else {
-                    Text(state.title)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .font(.subheadline)
-            if canControl {
-                Menu {
-                    controls
-                } label: {
-                    Label("Actions for \(name)", systemImage: "ellipsis.circle")
-                        .labelStyle(.iconOnly)
-                        .font(.title3)
-                }
-                .menuStyle(.button)
-                .buttonStyle(.borderless)
             }
         }
         .accessibilityElement(children: .combine)
         .contextMenu {
+            if let image {
+                Section {
+                    Button("Copy Image Name", systemImage: "doc.on.doc") { copyImage(image) }
+                } header: {
+                    Text(verbatim: image)
+                }
+            }
             if canControl { controls }
             if let host {
                 ForEach(ports, id: \.self) { port in
@@ -610,6 +699,79 @@ private struct ServiceRow: View {
                 }
             }
         }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name)
+            if let image {
+                Text(ImageDisplayName.short(image))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 5 : 1)
+                    .truncationMode(.middle)
+            }
+            if hasUpdate {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .accessibilityHidden(true)
+                    Text("Update Available")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+            }
+            if !ports.isEmpty {
+                Text(ports.map(\.description).joined(separator: ", "))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 1)
+            }
+            if let usage {
+                Text(usage)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+                    .animation(.smooth, value: usage)
+            }
+        }
+    }
+
+    private var statusLabel: some View {
+        Group {
+            if let healthSymbol = state.healthSymbol {
+                Label(state.title, systemImage: healthSymbol)
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(state.color)
+            } else {
+                Text(state.title)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+    }
+
+    @ViewBuilder
+    private var controlsMenu: some View {
+        if canControl {
+            Menu {
+                controls
+            } label: {
+                Label("Actions for \(name)", systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private func copyImage(_ image: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = image
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(image, forType: .string)
+        #endif
     }
 
     @ViewBuilder
@@ -639,5 +801,6 @@ private struct ServiceRow: View {
     .environment(model)
     .environment(model.actions)
     .environment(model.favorites)
+    .environment(model.preferences)
     .tint(.deckhandTeal)
 }
