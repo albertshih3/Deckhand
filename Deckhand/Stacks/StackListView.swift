@@ -8,12 +8,16 @@ struct StackListView: View {
     @Environment(AppModel.self) private var model
     @Environment(ActionCenter.self) private var actions
     @Environment(FavoritesStore.self) private var favorites
+    @Environment(StackPreferences.self) private var preferences
     @State private var query = ""
     @State private var showSignIn = false
     @State private var showAddServer = false
     @State private var pendingDown: StackRef?
     @State private var pendingStop: StackRef?
     @State private var showNewStack = false
+    @State private var showHiddenStacks = false
+    @State private var showUpdateAll = false
+    @State private var showIgnoredUpdates = false
     @State private var overviewFilter: OverviewFilter?
     @FocusState private var isSearchFocused: Bool
     @Environment(SearchCommandRelay.self) private var searchRelay: SearchCommandRelay?
@@ -26,6 +30,21 @@ struct StackListView: View {
                 DemoBanner()
             }
             StatusBanner(session: session) { showSignIn = true }
+
+            if showsInProgress {
+                Section("In Progress") {
+                    ForEach(runningActivities) { activity in
+                        NavigationLink(value: activity.key.ref) {
+                            ActivityProgressRow(
+                                action: activity.action,
+                                title: activity.action.inProgressTitle(for: activity.key.ref.name),
+                                status: activity.status,
+                                fraction: activity.progress.fraction
+                            )
+                        }
+                    }
+                }
+            }
 
             if showsOverview {
                 // A bare row (no inset, no background), so the tiles line up with the search
@@ -43,29 +62,19 @@ struct StackListView: View {
             if showsUpdates {
                 Section {
                     ForEach(stacksWithUpdates) { stack in
-                        NavigationLink(value: stack.ref) {
-                            StackRow(
-                                name: stack.name,
-                                status: stack.status,
-                                health: session.health[stack.ref],
-                                isManaged: stack.isManagedByDockge,
-                                agentName: agentName(stack.agent),
-                                runningAction: actions.runningAction(for: stack.ref, server: session.id),
-                                runningStatus: actions.runningActivity(for: stack.ref, server: session.id)?.status,
-                                isPinned: favorites.isPinned(stack.ref, server: session.id)
-                            )
-                        }
+                        updateRow(for: stack)
                     }
                 } header: {
-                    HStack {
-                        Text("Updates Available")
-                        Spacer()
-                        Button("Update All") {
-                            Task { await model.updateAll(in: session) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text("Updates Available")
+                            Spacer()
+                            updateAllButton
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .textCase(nil)
-                        .disabled(!session.isConnected || stacksWithUpdates.allSatisfy { actions.runningAction(for: $0.ref, server: session.id) != nil })
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Updates Available")
+                            updateAllButton
+                        }
                     }
                 }
             }
@@ -89,8 +98,38 @@ struct StackListView: View {
                     }
                 }
             }
+
+            if showsHiddenStacksRow {
+                Section {
+                    Button { showHiddenStacks = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "eye.slash")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16)
+                                .accessibilityHidden(true)
+                            Text("Hidden Stacks")
+                            Spacer(minLength: 0)
+                            Text(hiddenStacks.count, format: .number)
+                                .monospacedDigit()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(.secondary)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Hidden Stacks"))
+                    .accessibilityValue(Text(hiddenStacks.count, format: .number))
+                }
+            }
         }
         .groupedListStyle()
+        #if os(iOS)
+        // Tighten the gap between the demo banner and the overview tiles.
+        .listSectionSpacing(.custom(20))
+        #endif
         .overlay { emptyState }
         .navigationTitle(session.config.name)
         .navigationSubtitle(ConnectionDescription(session).text)
@@ -114,21 +153,44 @@ struct StackListView: View {
                 selection = ref
             }
         }
+        .sheet(isPresented: $showHiddenStacks) {
+            NavigationStack { HiddenStacksView(session: session) }
+        }
+        .sheet(isPresented: $showUpdateAll) {
+            UpdateAllSheet(session: session)
+        }
+        .sheet(isPresented: $showIgnoredUpdates) {
+            IgnoredUpdatesSheet(session: session)
+        }
         .toolbar {
             ToolbarItem(placement: .trailingAction) {
                 Button("New Stack", systemImage: "plus") { showNewStack = true }
                     .disabled(!session.isConnected)
             }
-            ToolbarItem(placement: .secondaryAction) {
-                Button("Check for Updates", systemImage: "arrow.trianglehead.2.clockwise") {
-                    Task { await model.updates(for: session.id).check(session) }
+            ToolbarItem(placement: .trailingAction) {
+                Menu {
+                    Button("Check for Updates", systemImage: "arrow.trianglehead.2.clockwise") {
+                        Task { await model.updates(for: session.id).check(session) }
+                    }
+                    .disabled(!session.isConnected || model.updates(for: session.id).isChecking(session.id))
+                    if showsIgnoredUpdatesMenu {
+                        Button("Ignored Updates", systemImage: "bell.slash") {
+                            showIgnoredUpdates = true
+                        }
+                    }
+                    Divider()
+                    if showsHideUnmanagedToggle {
+                        Toggle("Hide Unmanaged Stacks", isOn: hidesUnmanaged)
+                    }
+                    Toggle("Ignore Updates for Stopped Stacks", isOn: ignoresStoppedUpdates)
+                } label: {
+                    Label("More", systemImage: "ellipsis")
                 }
-                .disabled(!session.isConnected || model.updates(for: session.id).isChecking(session.id))
             }
         }
         #if DEBUG
         .task {
-            // Screenshot hook: -DeckhandOverviewFilter running|partial|stopped|notDeployed|inProgress
+            // Screenshot hook: -DeckhandOverviewFilter running|partial|stopped|notDeployed
             let arguments = ProcessInfo.processInfo.arguments
             if let index = arguments.firstIndex(of: "-DeckhandOverviewFilter"), index + 1 < arguments.count {
                 overviewFilter = OverviewFilter(rawValue: arguments[index + 1])
@@ -147,6 +209,8 @@ struct StackListView: View {
     private func row(for stack: StackSummary, showsStatus: Bool = false) -> some View {
         let activity = actions.runningActivity(for: stack.ref, server: session.id)
         let running = activity?.action
+        let queued = model.isQueued(stack.ref, server: session.id)
+        let canAct = stack.isManagedByDockge && session.isConnected && running == nil && !queued
         let isPinned = favorites.isPinned(stack.ref, server: session.id)
         return NavigationLink(value: stack.ref) {
             StackRow(
@@ -162,17 +226,23 @@ struct StackListView: View {
             )
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if stack.status.isRunning {
-                Button { pendingStop = stack.ref } label: { Label("Stop", systemImage: "stop.fill") }
-                    .tint(.red)
-                Button { run(.restart, stack.ref) } label: { Label("Restart", systemImage: "arrow.clockwise") }
-                    .tint(.orange)
-            } else {
-                Button { run(.start, stack.ref) } label: { Label("Start", systemImage: "play.fill") }
-                    .tint(.green)
+            if stack.isManagedByDockge {
+                if stack.status.isRunning {
+                    Button { pendingStop = stack.ref } label: { Label("Stop", systemImage: "stop.fill") }
+                        .tint(.red)
+                        .disabled(!canAct)
+                    Button { run(.restart, stack.ref) } label: { Label("Restart", systemImage: "arrow.clockwise") }
+                        .tint(.orange)
+                        .disabled(!canAct)
+                } else {
+                    Button { run(.start, stack.ref) } label: { Label("Start", systemImage: "play.fill") }
+                        .tint(.green)
+                        .disabled(!canAct)
+                }
+                Button { run(.update, stack.ref) } label: { Label("Update", systemImage: "arrow.down.circle") }
+                    .tint(.accentColor)
+                    .disabled(!canAct)
             }
-            Button { run(.update, stack.ref) } label: { Label("Update", systemImage: "arrow.down.circle") }
-                .tint(.accentColor)
         }
         .swipeActions(edge: .leading) {
             Button { favorites.toggle(stack.ref, server: session.id) } label: {
@@ -198,15 +268,28 @@ struct StackListView: View {
             Button("Stop", role: .destructive) { run(.stop, stack.ref) }
         }
         .contextMenu {
-            StackActionMenu(status: stack.status, isPinned: isPinned, disabled: running != nil || !session.isConnected) { action in
-                switch action {
-                case .down: pendingDown = stack.ref
-                case .stop: pendingStop = stack.ref
-                default: run(action, stack.ref)
+            StackActionMenu(
+                status: stack.status,
+                isPinned: isPinned,
+                disabled: !canAct,
+                isManaged: stack.isManagedByDockge,
+                isHidden: preferences.isHidden(stack, server: session.id),
+                perform: { action in
+                    switch action {
+                    case .down: pendingDown = stack.ref
+                    case .stop: pendingStop = stack.ref
+                    default: run(action, stack.ref)
+                    }
+                },
+                onTogglePin: {
+                    favorites.toggle(stack.ref, server: session.id)
+                },
+                onToggleHidden: {
+                    withAnimation(.snappy) {
+                        preferences.setHidden(!preferences.isHidden(stack, server: session.id), for: stack.ref, server: session.id)
+                    }
                 }
-            } onTogglePin: {
-                favorites.toggle(stack.ref, server: session.id)
-            }
+            )
             if supportsMultipleWindows {
                 Divider()
                 Button("Open in New Window", systemImage: "macwindow.badge.plus") {
@@ -216,38 +299,176 @@ struct StackListView: View {
         }
     }
 
+    /// A stack with an update reads differently from the status rows: update symbol, version
+    /// or changed image, and its own Update button.
+    private func updateRow(for stack: StackSummary) -> some View {
+        let running = actions.runningAction(for: stack.ref, server: session.id)
+        let queued = model.isQueued(stack.ref, server: session.id)
+        let updates = model.updates(for: session.id).updates(for: stack.ref, server: session.id)
+        return NavigationLink(value: stack.ref) {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(stack.name)
+                        .font(.body.weight(.medium))
+                    Text(updateSubtitle(for: stack))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    run(.update, stack.ref)
+                } label: {
+                    Text(queued ? "Waiting…" : "Update")
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .disabled(running != nil || queued || !session.isConnected)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                skipUpdate(stack, updates: updates)
+            } label: {
+                Label("Skip This Update", systemImage: "forward.end")
+            }
+            .tint(.orange)
+            Button {
+                ignoreUpdates(stack)
+            } label: {
+                Label("Ignore Updates", systemImage: "bell.slash")
+            }
+            .tint(.gray)
+        }
+        .contextMenu {
+            Button("Skip This Update", systemImage: "forward.end") {
+                skipUpdate(stack, updates: updates)
+            }
+            Button("Ignore Updates", systemImage: "bell.slash") {
+                ignoreUpdates(stack)
+            }
+            Divider()
+            Button("Hide Stack", systemImage: "eye.slash") {
+                withAnimation(.snappy) {
+                    preferences.setHidden(true, for: stack.ref, server: session.id)
+                }
+            }
+        }
+    }
+
+    private var updateAllButton: some View {
+        Button("Update All") {
+            showUpdateAll = true
+        }
+        .font(.subheadline.weight(.semibold))
+        .textCase(nil)
+        .disabled(!session.isConnected || stacksToUpdate.isEmpty)
+    }
+
+    private func updateSubtitle(for stack: StackSummary) -> String {
+        let checker = model.updates(for: session.id)
+        if let tag = checker.releaseNotes(for: stack.ref, server: session.id).first?.release.tagName {
+            return tag
+        }
+        var seen = Set<String>()
+        return checker.updates(for: stack.ref, server: session.id)
+            .map { ImageDisplayName.short($0.image.description) }
+            .filter { seen.insert($0).inserted }
+            .joined(separator: ", ")
+    }
+
+    private func skipUpdate(_ stack: StackSummary, updates: [ServiceUpdate]) {
+        withAnimation(.snappy) {
+            preferences.skipUpdate(stack.ref, digests: updates.map(\.digest), server: session.id)
+        }
+    }
+
+    private func ignoreUpdates(_ stack: StackSummary) {
+        withAnimation(.snappy) {
+            preferences.setIgnoresUpdates(true, for: stack.ref, server: session.id)
+        }
+    }
+
     private func run(_ action: StackAction, _ ref: StackRef) {
         Task { await actions.perform(action, on: ref, in: session) }
     }
 
     // MARK: Data
 
+    private var visibleStacks: [StackSummary] { model.visibleStacks(in: session) }
+
+    private var hiddenStacks: [StackSummary] {
+        session.stacks.filter { preferences.isHidden($0, server: session.id) }
+    }
+
+    private var runningActivities: [ActionCenter.Activity] {
+        let refs = Set(visibleStacks.map(\.ref))
+        return actions.running.filter { $0.key.server == session.id && refs.contains($0.key.ref) }
+    }
+
     private var filtered: [StackSummary] {
-        var stacks = session.stacks
+        var stacks = visibleStacks
         if let overviewFilter, showsOverview { stacks = stacks.filter { matches(overviewFilter, $0) } }
         guard !query.isEmpty else { return stacks }
         return stacks.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    /// Stacks with image updates (hidden while a tile filter or search is active).
+    /// Stacks whose image updates should be offered (hidden while a tile filter or search is active).
     private var stacksWithUpdates: [StackSummary] {
-        let refs = Set(model.updates(for: session.id).stacksWithUpdates(server: session.id))
-        return session.stacks.filter { refs.contains($0.ref) }
+        model.stacksWithUpdates(in: session)
+    }
+
+    private var stacksToUpdate: [StackSummary] {
+        model.stacksToUpdate(in: session)
     }
 
     private var showsUpdates: Bool { query.isEmpty && overviewFilter == nil && !stacksWithUpdates.isEmpty }
 
+    private var showsIgnoredUpdatesMenu: Bool {
+        !model.ignoredStacks(in: session).isEmpty || !model.skippedStacks(in: session).isEmpty
+    }
+
+    private var showsInProgress: Bool { query.isEmpty && !runningActivities.isEmpty }
+
     /// The overview tiles show while browsing, not while searching.
-    private var showsOverview: Bool { query.isEmpty && !session.stacks.isEmpty }
+    private var showsOverview: Bool { query.isEmpty && !visibleStacks.isEmpty }
+
+    private var showsHiddenStacksRow: Bool { query.isEmpty && !hiddenStacks.isEmpty && !visibleStacks.isEmpty }
 
     private func matches(_ filter: OverviewFilter, _ stack: StackSummary) -> Bool {
-        filter.matches(stack, health: session.health[stack.ref], isBusy: actions.runningAction(for: stack.ref, server: session.id) != nil)
+        filter.matches(stack, health: session.health[stack.ref])
     }
 
     private var overviewCounts: [OverviewFilter: Int] {
         Dictionary(uniqueKeysWithValues: OverviewFilter.allCases.map { filter in
-            (filter, session.stacks.count { matches(filter, $0) })
+            (filter, visibleStacks.count { matches(filter, $0) })
         })
+    }
+
+    private var showsHideUnmanagedToggle: Bool {
+        preferences.hidesUnmanaged(server: session.id) || session.stacks.contains { !$0.isManagedByDockge }
+    }
+
+    private var hidesUnmanaged: Binding<Bool> {
+        Binding(
+            get: { preferences.hidesUnmanaged(server: session.id) },
+            set: { value in
+                withAnimation(.snappy) { preferences.setHidesUnmanaged(value, server: session.id) }
+            }
+        )
+    }
+
+    private var ignoresStoppedUpdates: Binding<Bool> {
+        Binding(
+            get: { preferences.ignoresStoppedUpdates(server: session.id) },
+            set: { value in
+                withAnimation(.snappy) { preferences.setIgnoresStoppedUpdates(value, server: session.id) }
+            }
+        )
     }
 
     private var pinned: [StackSummary] {
@@ -324,6 +545,15 @@ struct StackListView: View {
             default:
                 EmptyView()
             }
+        } else if query.isEmpty && visibleStacks.isEmpty {
+            ContentUnavailableView {
+                Label("All Stacks Hidden", systemImage: "eye.slash")
+            } description: {
+                Text("Unhide a stack to see it here again.")
+            } actions: {
+                Button("Show Hidden Stacks") { showHiddenStacks = true }
+                    .buttonStyle(.glassProminent)
+            }
         } else if !query.isEmpty && filtered.isEmpty {
             ContentUnavailableView.search(text: query)
         }
@@ -335,25 +565,35 @@ struct StackActionMenu: View {
     let status: StackStatus
     let isPinned: Bool
     let disabled: Bool
+    var isManaged = true
+    var isHidden = false
     let perform: (StackAction) -> Void
     let onTogglePin: () -> Void
+    var onToggleHidden: (() -> Void)? = nil
 
     var body: some View {
-        Group {
-            Button("Update", systemImage: StackAction.update.systemImage) { perform(.update) }
-            if status.isRunning {
-                Button("Restart", systemImage: StackAction.restart.systemImage) { perform(.restart) }
-                Button("Stop", systemImage: StackAction.stop.systemImage) { perform(.stop) }
-            } else {
-                Button("Start", systemImage: StackAction.start.systemImage) { perform(.start) }
+        if isManaged {
+            Group {
+                Button("Update", systemImage: StackAction.update.systemImage) { perform(.update) }
+                if status.isRunning {
+                    Button("Restart", systemImage: StackAction.restart.systemImage) { perform(.restart) }
+                    Button("Stop", systemImage: StackAction.stop.systemImage) { perform(.stop) }
+                } else {
+                    Button("Start", systemImage: StackAction.start.systemImage) { perform(.start) }
+                }
             }
+            .disabled(disabled)
+            Divider()
         }
-        .disabled(disabled)
-        Divider()
         Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") { onTogglePin() }
-        Divider()
-        Button("Stop and Remove…", systemImage: StackAction.down.systemImage, role: .destructive) { perform(.down) }
-            .disabled(disabled || status == .createdFile)
+        if let onToggleHidden {
+            Button(isHidden ? "Unhide Stack" : "Hide Stack", systemImage: isHidden ? "eye" : "eye.slash") { onToggleHidden() }
+        }
+        if isManaged {
+            Divider()
+            Button("Stop and Remove…", systemImage: StackAction.down.systemImage, role: .destructive) { perform(.down) }
+                .disabled(disabled || status == .createdFile)
+        }
     }
 }
 
@@ -369,6 +609,7 @@ struct StackRow: View {
     let isPinned: Bool
     /// Show the status as text (pinned/search rows aren't grouped by status).
     var showsStatus = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 12) {
@@ -386,10 +627,10 @@ struct StackRow: View {
                 if let subtitle {
                     Text(subtitle)
                         .font(.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .foregroundStyle(runningAction != nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .contentTransition(.numericText())
-                        .animation(.smooth(duration: 0.4), value: subtitle)
+                        .contentTransition(reduceMotion ? .identity : .opacity)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: subtitle)
                 }
             }
             Spacer(minLength: 0)
@@ -410,6 +651,8 @@ struct StackRow: View {
             parts.append(String(localized: "\(health.running) of \(health.total) running"))
         } else if showsStatus {
             parts.append(status.title)
+        } else if let health, status.isRunning {
+            parts.append(String(AttributedString(localized: "^[\(health.total) service](inflect: true)").characters))
         }
         if let health, status.isRunning, health.unhealthy > 0 {
             parts.append(String(localized: "\(health.unhealthy) unhealthy"))
@@ -551,5 +794,6 @@ private struct DemoBanner: View {
     .environment(model)
     .environment(model.actions)
     .environment(model.favorites)
+    .environment(model.preferences)
     .tint(.deckhandTeal)
 }

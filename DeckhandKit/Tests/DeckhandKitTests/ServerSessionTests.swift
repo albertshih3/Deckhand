@@ -10,10 +10,11 @@ import DockgeMock
         EndpointConfig(kind: .remote, url: URL(string: "https://dockge.example.com")!),
     ])
 
-    func makeSession(server: MockDockge, secrets: InMemorySecretStore = InMemorySecretStore(), snapshots: InMemorySnapshotStore = InMemorySnapshotStore(), token: String? = nil) -> ServerSession {
+    func makeSession(server: MockDockge, secrets: InMemorySecretStore = InMemorySecretStore(), snapshots: InMemorySnapshotStore = InMemorySnapshotStore(), token: String? = nil, now: @escaping @Sendable () -> Date = { Date() }) -> ServerSession {
         if let token { try? secrets.set(token, for: .dockgeToken(server: config.id)) }
         var dependencies = ServerSession.Dependencies.mock(server, secrets: secrets, backoff: Backoff(initial: .milliseconds(20), maximum: .milliseconds(100), jitter: 0))
         dependencies.snapshots = snapshots
+        dependencies.now = now
         return ServerSession(config: config, dependencies: dependencies)
     }
 
@@ -44,7 +45,7 @@ import DockgeMock
 
         #expect(try await session.login(username: "demo", password: "demo") == .loggedIn(token: MockDockge.demoToken))
         #expect(try secrets.string(for: .dockgeToken(server: config.id)) == MockDockge.demoToken)
-        #expect(await until { session.isConnected && session.stacks.count == 5 })
+        #expect(await until { session.isConnected && session.stacks.count == 6 })
         #expect(session.resolution?.reason == .wifiRuleMatched("HomeNet"))
         #expect(session.serverInfo?.version == Dockge.supportedVersion)
         #expect(session.capabilities.serviceActions == false)
@@ -59,7 +60,7 @@ import DockgeMock
         #expect(session.hasReceivedStackList == false)
         #expect(session.stacks.isEmpty)
         #expect(await until { session.hasReceivedStackList })
-        #expect(session.stacks.count == 5)
+        #expect(session.stacks.count == 6)
     }
 
     @Test func tellsPartlyRunningStacksApart() async throws {
@@ -123,7 +124,7 @@ import DockgeMock
         let session = makeSession(server: .demo(), snapshots: snapshots, token: MockDockge.demoToken)
         session.start()
         #expect(await until { session.isConnected && !session.stacks.isEmpty })
-        #expect(snapshots.load(server: config.id)?.stacksByAgent[""]?.count == 5)
+        #expect(snapshots.load(server: config.id)?.stacksByAgent[""]?.count == 6)
         #expect(session.isShowingSnapshot == false)
     }
 
@@ -289,9 +290,21 @@ import DockgeMock
         #expect(!session.isHoldingLogs(ref))
     }
 
+    @Test func waitUntilConnectedCountsAwakeTimeOnly() async throws {
+        let server = MockDockge.demo()
+        await server.setReachable(false)
+        let clock = JumpClock()
+        let session = makeSession(server: server, token: MockDockge.demoToken, now: { clock.now() })
+        session.start()
+        #expect(await untilAsync { if case .waitingToRetry = session.phase { true } else { false } })
+        await server.setReachable(true)
+        clock.advance(300) // simulated 5-minute suspension
+        #expect(await session.waitUntilConnected(timeout: .seconds(2), poll: .milliseconds(20)))
+    }
+
     @Test func mockRuntimeSessionConnects() async throws {
         let session = DeckhandRuntime.makeMockSession(loggedIn: true, server: .demo(actionDuration: .milliseconds(10)))
         session.start()
-        #expect(await until { session.isConnected && session.stacks.count == 5 })
+        #expect(await until { session.isConnected && session.stacks.count == 6 })
     }
 }

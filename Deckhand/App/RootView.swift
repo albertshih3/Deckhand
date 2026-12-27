@@ -31,6 +31,7 @@ struct RootView: View {
                 default: break
                 }
             }
+            .onOpenURL { model.handleOpenURL($0) }
     }
 
     @ViewBuilder

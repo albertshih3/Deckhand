@@ -33,7 +33,7 @@ import DockgeMock
         let session = ServerSession(config: config, dependencies: .mock(MockDockge.demo(actionDuration: .milliseconds(20)), secrets: secrets))
         session.start()
         let deadline = ContinuousClock.now + .seconds(3)
-        while !(session.isConnected && session.stacks.count == 5), ContinuousClock.now < deadline {
+        while !(session.isConnected && session.stacks.count == 6), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return session

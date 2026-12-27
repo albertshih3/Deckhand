@@ -49,6 +49,6 @@ struct SearchTab: View {
 
     private func results(in session: ServerSession) -> [StackSummary] {
         guard !query.isEmpty else { return [] }
-        return session.stacks.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return model.visibleStacks(in: session).filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 }

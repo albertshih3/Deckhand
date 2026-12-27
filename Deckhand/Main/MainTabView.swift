@@ -48,6 +48,10 @@ struct MainTabView: View {
             .onChange(of: model.openActivityRequest) { _, request in
                 if request != nil { selection = .activity }
             }
+            .onAppear {
+                // A Live Activity tap can cold-launch the app; open the Activity tab.
+                if model.openActivityRequest != nil { selection = .activity }
+            }
             .sensoryFeedback(trigger: actions.completionCount) {
                 actions.lastFailure != nil ? .error : .success
             }
@@ -155,6 +159,13 @@ private struct MacRootView: View {
             selection = .activity
             activity = request
         }
+        .onAppear {
+            if let request = model.openActivityRequest {
+                model.openActivityRequest = nil
+                selection = .activity
+                activity = request
+            }
+        }
         #if DEBUG
         .task {
             // Screenshot hook: -DeckhandOpenStack <name>
@@ -173,5 +184,6 @@ private struct MacRootView: View {
         .environment(AppModel.preview())
         .environment(AppModel.preview().actions)
         .environment(FavoritesStore())
+        .environment(StackPreferences())
         .tint(.deckhandTeal)
 }

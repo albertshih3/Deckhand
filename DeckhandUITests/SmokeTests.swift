@@ -130,15 +130,115 @@ final class SmokeTests: XCTestCase {
         return app
     }
 
-    /// The demo reports image updates for immich and jellyfin; Update All updates both, one at a time.
+    /// The demo reports image updates for immich and jellyfin; Update All opens a sheet,
+    /// confirms both stacks and updates them one at a time.
     @MainActor
     func testUpdateAllClearsUpdates() throws {
         let app = launch()
         let header = app.staticTexts["Updates Available"]
         XCTAssertTrue(header.waitForExistence(timeout: 15), "No Updates Available section")
         app.buttons["Update All"].firstMatch.tap()
+
+        let confirm = app.buttons["Update 2 Stacks"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "No Update All sheet")
+        XCTAssertTrue(app.buttons["update-immich"].exists)
+        XCTAssertTrue(app.buttons["update-jellyfin"].exists)
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "The sheet stayed open")
         // Each update runs through the action center; when both finish the section goes away.
         XCTAssertTrue(header.waitForNonExistence(timeout: 60), "Updates Available didn't clear")
+    }
+
+    @MainActor
+    func testIgnoringJellyfinLeavesOnlyImmichOffered() throws {
+        let app = launch()
+        let header = app.staticTexts["Updates Available"]
+        XCTAssertTrue(header.waitForExistence(timeout: 15), "No Updates Available section")
+        let jellyfin = app.buttons.containing(.staticText, identifier: "jellyfin").firstMatch
+        XCTAssertTrue(jellyfin.waitForExistence(timeout: 10))
+        jellyfin.swipeLeft()
+        let ignore = app.buttons["Ignore Updates"]
+        XCTAssertTrue(ignore.waitForExistence(timeout: 5), "No Ignore Updates swipe action")
+        ignore.tap()
+
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        app.buttons["Update All"].firstMatch.tap()
+        let oneStack = app.buttons["Update 1 Stack"]
+        XCTAssertTrue(oneStack.waitForExistence(timeout: 5), "Jellyfin was still offered")
+        XCTAssertTrue(app.buttons["update-immich"].exists)
+        XCTAssertFalse(app.buttons["update-jellyfin"].exists)
+
+        // Turn jellyfin's updates back on from the Ignored Updates link (also leaves the demo clean).
+        let ignored = app.buttons["Ignored Updates"].firstMatch
+        XCTAssertTrue(ignored.waitForExistence(timeout: 5))
+        ignored.tap()
+        let turnOn = app.buttons["Turn On Updates"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 5))
+        turnOn.tap()
+        XCTAssertTrue(app.buttons["Update 2 Stacks"].waitForExistence(timeout: 5), "Didn't return to the sheet")
+        app.buttons["Cancel"].tap()
+    }
+
+
+    @MainActor
+    func testIgnoredUpdatesFromMenuWhenNothingIsLeftToUpdate() throws {
+        let app = launch()
+        let header = app.staticTexts["Updates Available"]
+        XCTAssertTrue(header.waitForExistence(timeout: 15), "No Updates Available section")
+        for name in ["immich", "jellyfin"] {
+            let row = app.buttons.containing(.staticText, identifier: name).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "\(name) update row missing")
+            row.swipeLeft()
+            let ignore = app.buttons["Ignore Updates"]
+            XCTAssertTrue(ignore.waitForExistence(timeout: 5), "No Ignore Updates action for \(name)")
+            ignore.tap()
+        }
+        XCTAssertTrue(header.waitForNonExistence(timeout: 5), "Updates Available didn't disappear")
+
+        app.buttons["More"].firstMatch.tap()
+        let ignoredItem = app.buttons["Ignored Updates"]
+        XCTAssertTrue(ignoredItem.waitForExistence(timeout: 5), "No Ignored Updates item in the More menu")
+        ignoredItem.tap()
+        XCTAssertTrue(app.navigationBars["Ignored Updates"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5), "No Done button")
+
+        let turnOn = app.buttons.matching(NSPredicate(format: "label == %@", "Turn On Updates"))
+        XCTAssertTrue(turnOn.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(turnOn.count, 2)
+        turnOn.firstMatch.tap()
+        let deadline = Date().addingTimeInterval(5)
+        while turnOn.count > 1 && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertEqual(turnOn.count, 1, "Turning one update back on didn't remove its row")
+        turnOn.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["No Ignored or Skipped Updates"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 5), "Updates Available didn't come back")
+    }
+
+    @MainActor
+    func testHideAndUnhideStack() throws {
+        let app = launch()
+        let list = app.collectionViews.firstMatch
+        let homepage = stackRow("homepage", in: app)
+        for _ in 0..<6 where !homepage.waitForExistence(timeout: 2) { list.swipeUp() }
+        XCTAssertTrue(homepage.exists, "homepage is missing")
+        homepage.press(forDuration: 1.2)
+        let hide = app.buttons["Hide Stack"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5), "No Hide Stack action")
+        hide.tap()
+        XCTAssertTrue(homepage.waitForNonExistence(timeout: 5), "homepage stayed in the list")
+
+        let hiddenRow = app.buttons["Hidden Stacks"]
+        for _ in 0..<4 where !hiddenRow.waitForExistence(timeout: 2) { list.swipeUp() }
+        XCTAssertTrue(hiddenRow.waitForExistence(timeout: 5), "No Hidden Stacks row")
+        hiddenRow.tap()
+        let unhide = app.buttons["Unhide"]
+        XCTAssertTrue(unhide.waitForExistence(timeout: 5), "No Unhide button")
+        unhide.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(stackRow("homepage", in: app).waitForExistence(timeout: 5), "homepage didn't come back")
     }
 
     private func stackRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
@@ -147,6 +247,8 @@ final class SmokeTests: XCTestCase {
 
     private func open(_ name: String, in app: XCUIApplication) {
         let row = stackRow(name, in: app)
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<6 where !row.waitForExistence(timeout: 2) { list.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         row.tap()
     }

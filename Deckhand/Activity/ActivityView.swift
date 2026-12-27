@@ -24,9 +24,10 @@ struct ActivitySections: View {
     @Environment(ActionCenter.self) private var actions
 
     var body: some View {
-        if !actions.running.isEmpty {
+        let active = actions.activities.filter(\.isActive)
+        if !active.isEmpty {
             Section("In Progress") {
-                ForEach(actions.running) { activity in
+                ForEach(active) { activity in
                     NavigationLink(value: activity.id) { ActivityRow(activity: activity) }
                 }
             }
@@ -78,19 +79,19 @@ struct ActivityRow: View {
     let activity: ActionCenter.Activity
 
     var body: some View {
-        HStack(alignment: activity.isRunning ? .top : .center, spacing: 12) {
+        HStack(alignment: activity.isActive ? .top : .center, spacing: 12) {
             icon.frame(width: 24)
-            VStack(alignment: .leading, spacing: activity.isRunning ? 10 : 2) {
-                Text(activity.isRunning || activity.outcome == .interrupted ? activity.action.inProgressTitle(for: activity.key.ref.name) : activity.title)
+            VStack(alignment: .leading, spacing: activity.isActive ? 10 : 2) {
+                Text(activity.displayTitle)
                     .font(.body)
-                if activity.isRunning {
+                if activity.isActive {
                     ActionProgressBar(status: activity.status, fraction: activity.progress.fraction)
                 } else if activity.outcome == .interrupted {
-                    Text("Checking result…")
+                    Text(String(localized: "Checking result…"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("\(activity.serverName) · \(activity.startedAt.formatted(.relative(presentation: .named)))")
+                    Text(finishedSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -99,11 +100,27 @@ struct ActivityRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// "Home Server · 2 min ago · 2s", adding how long the action took.
+    private var finishedSubtitle: String {
+        let started = activity.startedAt.formatted(.relative(presentation: .named))
+        guard let finishedAt = activity.finishedAt else {
+            return "\(activity.serverName) · \(started)"
+        }
+        let seconds = max(0, finishedAt.timeIntervalSince(activity.startedAt))
+        let duration = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+        return String(localized: "\(activity.serverName) · \(started) · \(duration)")
+    }
+
     @ViewBuilder
     private var icon: some View {
         switch activity.outcome {
         case nil:
-            ProgressView()
+            if activity.isReconnecting {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill").foregroundStyle(.orange)
+                    .accessibilityLabel("Reconnecting")
+            } else {
+                ProgressView()
+            }
         case .succeeded:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 .accessibilityLabel("Succeeded")
@@ -112,7 +129,7 @@ struct ActivityRow: View {
                 .accessibilityLabel("Failed")
         case .interrupted:
             Image(systemName: "arrow.triangle.2.circlepath.circle.fill").foregroundStyle(.orange)
-                .accessibilityLabel("Still running on the server")
+                .accessibilityLabel(activity.isReconnecting ? "Reconnecting" : "Still running on the server")
         case .unknown:
             Image(systemName: "questionmark.circle.fill").foregroundStyle(.secondary)
                 .accessibilityLabel("Result unknown")

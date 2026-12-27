@@ -13,17 +13,24 @@ final class AppModel {
     let mode: Mode
     let actions: ActionCenter
     let favorites = FavoritesStore()
+    let preferences: StackPreferences
     /// Image update checks for saved servers (registries + GitHub releases; the demo registry in mock mode).
     private let serverUpdates: UpdateChecker
     /// The demo server always uses the demo registry, so it shows updates even in the real app.
-    private let demoUpdates = DeckhandRuntime.makeDemoUpdateChecker()
+    private let demoUpdates: UpdateChecker
 
     /// Set when a notification is tapped; the Activity tab opens it.
     var openActivityRequest: ActionCenter.Activity.ID?
     private(set) var isInBackground = false
+    /// Stacks planned or waiting in a batch but not started yet. Such a stack can't be
+    /// started again from any surface until its turn.
+    private(set) var queuedStacks: Set<ActionCenter.Key> = []
 
-    @ObservationIgnored private let keeper = BackgroundActionKeeper()
+    @ObservationIgnored private let backgroundTask: any BackgroundTaskDriving
+    @ObservationIgnored private let liveActivity: any LiveActivityDriving
+    @ObservationIgnored private let backgroundRun: BackgroundRunCoordinator
     @ObservationIgnored private let notifier = ActionNotifier()
+    @ObservationIgnored private var screenshotActivityStarted = false
 
     private(set) var servers: [ServerConfig] = []
     private(set) var sessions: [UUID: ServerSession] = [:]
@@ -32,7 +39,10 @@ final class AppModel {
     private(set) var storageWarning: String?
 
     var selectedServerID: UUID? {
-        didSet { UserDefaults.standard.set(selectedServerID?.uuidString, forKey: Self.selectedServerKey) }
+        didSet {
+            guard mode != .preview else { return }
+            UserDefaults.standard.set(selectedServerID?.uuidString, forKey: Self.selectedServerKey)
+        }
     }
 
     @ObservationIgnored let store: ServerStore
@@ -47,8 +57,31 @@ final class AppModel {
         DeckhandRuntime.isMockMode ? AppModel(mode: .mock) : AppModel(mode: .live)
     }
 
-    init(mode: Mode) {
+    init(
+        mode: Mode,
+        preferences: StackPreferences? = nil,
+        backgroundTaskDriver: (any BackgroundTaskDriving)? = nil,
+        liveActivityDriver: (any LiveActivityDriving)? = nil,
+        mockDemoSession: ServerSession? = nil,
+        demoUpdates: UpdateChecker? = nil
+    ) {
         self.mode = mode
+        if let preferences {
+            self.preferences = preferences
+        } else if mode == .preview {
+            // Previews must not read or write the app's real preferences.
+            self.preferences = StackPreferences(defaults: UserDefaults(suiteName: "deckhand.preview.\(UUID().uuidString)")!)
+        } else {
+            self.preferences = StackPreferences()
+        }
+        let taskDriver: any BackgroundTaskDriving = backgroundTaskDriver
+            ?? (mode == .preview ? NoopBackgroundTaskDriver() : BackgroundActionKeeper())
+        let activityDriver: any LiveActivityDriving = liveActivityDriver
+            ?? (mode == .preview ? NoopLiveActivityDriver() : LiveActivityController())
+        self.backgroundTask = taskDriver
+        self.liveActivity = activityDriver
+        self.backgroundRun = BackgroundRunCoordinator(taskDriver: taskDriver, activityDriver: activityDriver)
+        self.demoUpdates = demoUpdates ?? DeckhandRuntime.makeDemoUpdateChecker()
         serverUpdates = mode == .live ? DeckhandRuntime.makeUpdateChecker() : DeckhandRuntime.makeDemoUpdateChecker()
         switch mode {
         case .live: actions = ActionCenter(store: ActivityStore())
@@ -83,13 +116,16 @@ final class AppModel {
         }
         store = ServerStore(container: container, secrets: secrets)
         storageWarning = warning
-        selectedServerID = UserDefaults.standard.string(forKey: Self.selectedServerKey).flatMap(UUID.init(uuidString:))
+        selectedServerID = mode == .preview ? nil : UserDefaults.standard.string(forKey: Self.selectedServerKey).flatMap(UUID.init(uuidString:))
         reload()
 
+        backgroundRun.onRunEnded = { [weak self] summary in self?.runEnded(summary) }
+        backgroundRun.onBusyChanged = { [weak self] in self?.updateBusyStates() }
         configureActions()
+        if mode != .preview { activityDriver.endLeftoverActivities() }
 
         if mode == .mock {
-            let session = DeckhandRuntime.makeMockSession()
+            let session = mockDemoSession ?? DeckhandRuntime.makeMockSession()
             demoSession = session
             session.start()
         }
@@ -100,9 +136,10 @@ final class AppModel {
         }
     }
 
-    /// A model running the demo server, for SwiftUI previews.
-    static func preview(connected: Bool = true) -> AppModel {
-        let model = AppModel(mode: .preview)
+    /// A model running the demo server, for SwiftUI previews and tests. Uses a throwaway
+    /// preferences suite unless one is passed in.
+    static func preview(connected: Bool = true, preferences: StackPreferences? = nil) -> AppModel {
+        let model = AppModel(mode: .preview, preferences: preferences)
         model.startDemo()
         return model
     }
@@ -164,6 +201,7 @@ final class AppModel {
         await sessions[id]?.logout()
         try? store.delete(id: id)
         favorites.removeAll(server: id)
+        preferences.removeAll(server: id)
         actions.removeHistory(server: id)
         reload()
     }
@@ -187,12 +225,19 @@ final class AppModel {
 
     func sceneBecameActive() {
         isInBackground = false
+        updateBusyStates()
         for session in allSessions { session.start() }
         reconcileInterruptedActions()
         // Connected sessions; others check when they connect (StackListView).
         for session in allSessions where session.isConnected {
             Task { await updates(for: session.id).checkIfDue(session) }
         }
+        #if DEBUG
+        if !screenshotActivityStarted {
+            screenshotActivityStarted = true
+            applyScreenshotActivityArgument()
+        }
+        #endif
     }
 
     /// Checks how actions that were interrupted (or running when Deckhand quit) ended.
@@ -202,34 +247,59 @@ final class AppModel {
         }
     }
 
-    /// Disconnects idle servers. Servers with an action in flight stay connected (the
-    /// background task keeps the app running) and are stopped when it finishes.
+    /// Disconnects idle servers. Busy servers (running, reconciling or queued work) stay
+    /// connected: the run holds the background task and stops them when it ends.
     func sceneEnteredBackground() async {
         isInBackground = true
-        for session in allSessions where !hasRunningActions(session.id) {
+        updateBusyStates()
+        for session in allSessions where !isBusy(session) {
             await session.stop()
         }
     }
 
-    private func hasRunningActions(_ server: UUID) -> Bool {
-        actions.running.contains { $0.key.server == server }
+    /// Busy while the session has running, reconciling or queued work.
+    private func isBusy(_ session: ServerSession) -> Bool {
+        actions.isActive(server: session.id) || backgroundRun.hasQueuedWork(server: session.id)
+    }
+
+    private func updateBusyStates() {
+        let queued = backgroundRun.queuedStacks()
+        if queuedStacks != queued { queuedStacks = queued }
+        for session in allSessions {
+            session.isBusy = isBusy(session)
+        }
+    }
+
+    /// Whether `ref` is waiting in a batch (planned but not started yet).
+    func isQueued(_ ref: StackRef, server: UUID) -> Bool {
+        queuedStacks.contains(ActionCenter.Key(server: server, ref: ref))
+    }
+
+    private func runEnded(_ summary: BackgroundRunSummary) {
+        updateBusyStates()
+        guard isInBackground else { return }
+        for session in allSessions where !isBusy(session) {
+            Task { await session.stop() }
+        }
     }
 
     // MARK: Actions in the background
 
     private func configureActions() {
-        guard mode != .preview else { return }
-        notifier.activate()
+        if mode != .preview { notifier.activate() }
         notifier.onOpenActivity = { [weak self] id in self?.openActivityRequest = id }
 
         actions.hooks = ActionCenter.Hooks(
             willStart: { [weak self] activity in
                 guard let self else { return }
                 if self.mode == .live { await self.notifier.requestAuthorizationIfNeeded() }
-                self.keeper.begin(activity: activity.id, title: activity.action.inProgressTitle(for: activity.key.ref.name), subtitle: activity.serverName)
+                self.backgroundRun.actionWillStart(activity)
+                self.updateBusyStates()
             },
-            progress: { [weak self] id, fraction, status in
-                self?.keeper.update(activity: id, fraction: fraction, status: status)
+            progress: { [weak self] activity in
+                guard let self else { return }
+                self.backgroundRun.actionProgress(activity)
+                self.updateBusyStates()
             },
             didFinish: { [weak self] activity in
                 self?.actionFinished(activity)
@@ -242,17 +312,76 @@ final class AppModel {
         server == demoSession?.id || server == DeckhandRuntime.mockServer.id ? demoUpdates : serverUpdates
     }
 
-    /// Updates every stack with an image update, one at a time, through the action center
-    /// (background continuation, progress and notifications as for a single update).
-    func updateAll(in session: ServerSession) async {
-        for ref in updates(for: session.id).stacksWithUpdates(server: session.id) {
-            guard session.isConnected, actions.runningAction(for: ref, server: session.id) == nil else { continue }
-            await actions.perform(.update, on: ref, in: session)
+    /// The stacks the list, tiles and search should show: hidden and (when chosen) unmanaged stacks are left out.
+    func visibleStacks(in session: ServerSession) -> [StackSummary] {
+        session.stacks.filter { !preferences.isHidden($0, server: session.id) }
+    }
+
+    /// Managed visible stacks whose image updates should be offered (Updates Available).
+    func stacksWithUpdates(in session: ServerSession) -> [StackSummary] {
+        let checker = updates(for: session.id)
+        return visibleStacks(in: session).filter { stack in
+            stack.isManagedByDockge
+                && preferences.showsUpdate(stack, serviceUpdates: checker.updates(for: stack.ref, server: session.id), server: session.id)
         }
     }
 
+    /// Stacks Update All can start now: stacks with updates that don't already have an
+    /// action running or waiting in a batch.
+    func stacksToUpdate(in session: ServerSession) -> [StackSummary] {
+        let busy = Set(actions.running.filter { $0.key.server == session.id }.map(\.key.ref))
+        return stacksWithUpdates(in: session).filter { stack in
+            !busy.contains(stack.ref) && !isQueued(stack.ref, server: session.id)
+        }
+    }
+
+    /// Stacks whose updates were ignored, for the Ignored Updates screen.
+    func ignoredStacks(in session: ServerSession) -> [StackSummary] {
+        session.stacks.filter { preferences.isIgnoringUpdates($0.ref, server: session.id) }
+    }
+
+    /// Stacks whose current update digests are skipped, for the Ignored Updates screen.
+    func skippedStacks(in session: ServerSession) -> [StackSummary] {
+        let checker = updates(for: session.id)
+        return session.stacks.filter { stack in
+            preferences.skipsCurrentUpdate(stack.ref, serviceUpdates: checker.updates(for: stack.ref, server: session.id), server: session.id)
+        }
+    }
+
+    /// Updates every stack Update All can start as one batch (one run, one background task,
+    /// one Live Activity, queue known up front).
+    func updateAll(in session: ServerSession) async {
+        await update(stacksToUpdate(in: session).map(\.ref), in: session)
+    }
+
+    /// Updates `refs` one stack at a time through the action center, all in a single run whose
+    /// queue is known up front. Between stacks it waits for the connection (up to 2 minutes)
+    /// and never silently skips a stack: a stack that can't start is recorded as a failure.
+    func update(_ refs: [StackRef], in session: ServerSession) async {
+        updateBusyStates()
+        // Safety net: already running or queued stacks are not planned a second time.
+        var seen = Set<StackRef>()
+        let available = refs.filter { ref in
+            seen.insert(ref).inserted
+                && actions.runningActivity(for: ref, server: session.id) == nil
+                && !isQueued(ref, server: session.id)
+        }
+        guard !available.isEmpty else { return }
+        backgroundRun.planBatch(server: session.id, serverName: session.config.name, refs: available)
+        updateBusyStates()
+        for ref in available {
+            if !session.isConnected {
+                _ = await session.waitUntilConnected(timeout: .seconds(120))
+            }
+            await actions.perform(.update, on: ref, in: session)
+            updateBusyStates()
+        }
+        updateBusyStates()
+    }
+
     private func actionFinished(_ activity: ActionCenter.Activity) {
-        keeper.finish(activity: activity.id, success: activity.outcome == .succeeded)
+        backgroundRun.actionFinished(activity)
+        updateBusyStates()
         if activity.outcome == .succeeded, activity.action == .update || activity.action == .deploy {
             let server = activity.key.server
             Task { await updates(for: server).markUpdated(activity.key.ref, server: server) }
@@ -276,15 +405,44 @@ final class AppModel {
         case nil:
             break
         }
-
-        if !hasRunningActions(activity.key.server), let session = session(id: activity.key.server) {
-            Task { await session.stop() }
-        }
     }
 
     private func networkChanged() {
-        for session in allSessions { session.networkDidChange() }
+        for session in allSessions {
+            session.isBusy = isBusy(session)
+            session.networkDidChange()
+        }
     }
+
+    /// Opens the activity a Live Activity's URL points at. Invalid URLs are ignored.
+    func handleOpenURL(_ url: URL) {
+        guard let id = ActivityDeepLink.activityID(from: url) else { return }
+        openActivityRequest = id
+    }
+
+    #if DEBUG
+    /// Screenshot hook: `-DeckhandScreenshotActivity running|batch|reconnecting|finished|failed`.
+    /// Starts a representative Live Activity with no real action.
+    private func applyScreenshotActivityArgument() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-DeckhandScreenshotActivity"), index + 1 < arguments.count else { return }
+        let id = UUID()
+        let accent = UserDefaults.standard.string(forKey: StorageKeys.accent) ?? AccentChoice.teal.rawValue
+        let server = "Home Server"
+        // Keep the sample activity active (even in its finished state) so the Lock Screen and
+        // both Dynamic Island presentations can be captured; the next launch ends it.
+        let content: ActionActivityContent
+        switch arguments[index + 1] {
+        case "running": content = ActivitySampleContent.running()
+        case "batch": content = ActivitySampleContent.batch()
+        case "reconnecting": content = ActivitySampleContent.reconnecting()
+        case "finished": content = ActivitySampleContent.succeeded()
+        case "failed": content = ActivitySampleContent.failed()
+        default: return
+        }
+        liveActivity.start(runID: id, serverName: server, accent: accent, content: content)
+    }
+    #endif
 
     private func dependencies() -> ServerSession.Dependencies {
         if let network {

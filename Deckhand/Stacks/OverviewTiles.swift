@@ -3,7 +3,7 @@ import DeckhandKit
 
 /// A status the overview tiles count and filter the stack list by.
 enum OverviewFilter: String, CaseIterable, Identifiable, Hashable {
-    case running, partial, stopped, notDeployed, inProgress
+    case running, partial, stopped, notDeployed
 
     var id: Self { self }
 
@@ -13,7 +13,6 @@ enum OverviewFilter: String, CaseIterable, Identifiable, Hashable {
         case .partial: String(localized: "Partially Running")
         case .stopped: String(localized: "Stopped")
         case .notDeployed: String(localized: "Not Deployed")
-        case .inProgress: String(localized: "In Progress")
         }
     }
 
@@ -23,7 +22,6 @@ enum OverviewFilter: String, CaseIterable, Identifiable, Hashable {
         case .partial: "circle.lefthalf.filled"
         case .stopped: StackStatus.exited.symbol
         case .notDeployed: StackStatus.createdFile.symbol
-        case .inProgress: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill"
         }
     }
 
@@ -33,23 +31,21 @@ enum OverviewFilter: String, CaseIterable, Identifiable, Hashable {
         case .partial: .orange
         case .stopped: .gray
         case .notDeployed: .blue
-        case .inProgress: .accentColor
         }
     }
 
     /// Partially running stacks count only as partial, so the running tiles add up.
-    func matches(_ stack: StackSummary, health: StackHealth?, isBusy: Bool) -> Bool {
+    func matches(_ stack: StackSummary, health: StackHealth?) -> Bool {
         switch self {
         case .running: stack.status.isRunning && health?.isPartial != true
         case .partial: stack.status.isRunning && health?.isPartial == true
         case .stopped: stack.status.group == .stopped
         case .notDeployed: stack.status.group == .notDeployed
-        case .inProgress: isBusy
         }
     }
 
     /// Always shown; the others appear when something matches (or they're selected).
-    var isAlwaysShown: Bool { self == .running || self == .stopped || self == .notDeployed }
+    var isAlwaysShown: Bool { self == .running || self == .stopped }
 }
 
 /// At-a-glance counts at the top of the stack list, in the style of Reminders' smart lists.
@@ -86,15 +82,15 @@ private struct OverviewTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline) {
                     Image(systemName: filter.symbol)
-                        .font(.title2)
+                        .font(.title3)
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(filter.color))
                     Spacer(minLength: 4)
                     Text(count, format: .number)
-                        .font(.title2.weight(.bold))
+                        .font(.title3.weight(.bold))
                         .fontDesign(.rounded)
                         .monospacedDigit()
                         .contentTransition(.numericText(value: Double(count)))
@@ -107,7 +103,8 @@ private struct OverviewTile: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(12)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
             .contentShape(ConcentricRectangle(corners: .concentric(minimum: 16), isUniform: false))
         }
         .buttonStyle(.plain)
@@ -126,7 +123,7 @@ private struct OverviewTile: View {
     @Previewable @State var selection: OverviewFilter? = .running
     List {
         Section {} header: {
-            OverviewTiles(counts: [.running: 8, .partial: 1, .stopped: 3, .notDeployed: 1, .inProgress: 1], selection: $selection)
+            OverviewTiles(counts: [.running: 8, .partial: 1, .stopped: 3, .notDeployed: 1], selection: $selection)
                 .textCase(nil)
         }
     }

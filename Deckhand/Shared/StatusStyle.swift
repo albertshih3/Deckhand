@@ -69,11 +69,22 @@ struct PublishedPort: Hashable {
         self.target = target
     }
 
-    var description: String { "\(published) → \(target)" }
+    var description: String {
+        published == target ? String(localized: "Port \(published)") : "\(published) → \(target)"
+    }
 
     func url(host: String) -> URL? {
         guard Int(published) != nil else { return nil }
         return URL(string: "http://\(host):\(published)")
+    }
+}
+
+/// Image names in compact rows: drop the registry and owner ("immich-server:release").
+/// The full reference stays available in the service's context menu.
+enum ImageDisplayName {
+    static func short(_ image: String) -> String {
+        let trimmed = image.trimmingCharacters(in: .whitespaces)
+        return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
     }
 }
 

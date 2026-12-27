@@ -31,8 +31,12 @@ public enum DeckhandRuntime {
     /// Launch with `-DeckhandMockSlow` to make the demo server answer slowly (3 s).
     public static var mockIsSlow: Bool { ProcessInfo.processInfo.arguments.contains("-DeckhandMockSlow") }
 
+    /// Launch with `-DeckhandMockSlowActions` to make demo compose actions take three times
+    /// longer (for capture UI tests that need to observe a running Update All).
+    public static var mockSlowActions: Bool { ProcessInfo.processInfo.arguments.contains("-DeckhandMockSlowActions") }
+
     public static func makeDemoServer() -> MockDockge {
-        let server = MockDockge.demo(version: mockVersion)
+        let server = MockDockge.demo(actionDuration: mockSlowActions ? .seconds(6) : .seconds(2), version: mockVersion)
         if mockIsSlow {
             Task { await server.setSlowness(.seconds(3)) }
         }

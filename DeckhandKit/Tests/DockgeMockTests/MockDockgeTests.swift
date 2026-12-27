@@ -18,7 +18,7 @@ import DockgeClient
 
         for await event in connection.events {
             if case .stackList(_, let stacks) = event {
-                #expect(stacks.map(\.name) == ["homepage", "immich", "jellyfin", "paperless", "uptime-kuma"])
+                #expect(stacks.map(\.name) == ["homepage", "immich", "ix-plex", "jellyfin", "paperless", "uptime-kuma"])
                 break
             }
         }
@@ -84,17 +84,27 @@ import DockgeClient
         try await connection.connect()
         _ = try await connection.login(username: "admin", password: "password")
         let ref = StackRef.local("web")
+        let terminal = TerminalName.compose(ref)
+        let output = TerminalOutputBox()
+        let collector = Task {
+            for await event in connection.events {
+                if case .terminalWrite(let name, let data) = event { await output.append(data, for: name) }
+            }
+        }
+        defer { collector.cancel() }
         let yaml = "services:\n  web:\n    image: nginx:alpine\n  cache:\n    image: redis\n"
 
         try await connection.deployStack(ref, composeYAML: yaml, composeENV: "A=1", isNew: true)
         #expect(await server.stacks["web"]?.status == .running)
         #expect(try await connection.serviceStatus(ref) == ["web": [ServiceContainerStatus(status: "running")], "cache": [ServiceContainerStatus(status: "running")]])
-
-        let output = try await connection.terminalBuffer(TerminalName.compose(ref))
-        #expect(output.contains("docker compose up"))
+        // Like Dockge, the terminal is deleted when its compose process exits.
+        #expect(try await connection.terminalBuffer(terminal).isEmpty)
+        #expect(await eventually { await output.text(for: terminal).contains("docker compose up") })
+        let deployOutput = await output.text(for: terminal)
+        #expect(deployOutput.contains("docker compose up"))
         // A first deploy pulls, then creates and starts: realistic enough for the progress parser.
         var tracker = ComposeProgressTracker(plan: .apply)
-        tracker.feed(output)
+        tracker.feed(deployOutput)
         #expect(tracker.progress.phase == .starting)
         #expect(tracker.progress.containers == 2)
         #expect(tracker.progress.fraction == 1)
@@ -104,14 +114,18 @@ import DockgeClient
         try await connection.updateStack(ref) // pulls only: stays exited
         #expect(await server.stacks["web"]?.status == .exited)
         try await connection.startStack(ref)
+        let beforeUpdate = await output.text(for: terminal).count
         try await connection.updateStack(ref)
         #expect(await server.stacks["web"]?.status == .running)
         // Update of a running stack: compose pull, then up (recreating the containers).
+        #expect(await eventually { await output.text(for: terminal).count > beforeUpdate })
         var update = ComposeProgressTracker(plan: .pullThenApply)
-        let updateOutput = try await connection.terminalBuffer(TerminalName.compose(ref))
-        update.feed(String(updateOutput[updateOutput.range(of: "$ docker compose pull", options: .backwards)!.lowerBound...]))
+        let updateOutput = await output.text(for: terminal)
+        let start = updateOutput.range(of: "$ docker compose pull", options: .backwards)?.lowerBound ?? updateOutput.startIndex
+        update.feed(String(updateOutput[start...]))
         #expect(update.progress.fraction == 1)
         #expect(update.text.contains("[+] Pulling 2/2"))
+        #expect(try await connection.terminalBuffer(terminal).isEmpty)
 
         await #expect(throws: DockgeError.server("Stack name already exists")) {
             try await connection.saveStack(ref, composeYAML: yaml, composeENV: "", isNew: true)
@@ -131,8 +145,19 @@ import DockgeClient
         let connection = connection(to: server)
         try await connection.connect()
         _ = try await connection.login(username: "demo", password: "demo")
+        let terminal = TerminalName.compose(.local("jellyfin"))
+        let output = TerminalOutputBox()
+        let collector = Task {
+            for await event in connection.events {
+                if case .terminalWrite(let name, let data) = event { await output.append(data, for: name) }
+            }
+        }
+        defer { collector.cancel() }
         await #expect(throws: DockgeError.self) { try await connection.updateStack(.local("jellyfin")) }
-        #expect(try await connection.terminalBuffer(TerminalName.compose(.local("jellyfin"))).contains("simulated failure"))
+        #expect(await eventually { await output.text(for: terminal).contains("simulated failure") })
+        #expect(await output.text(for: terminal).contains("simulated failure"))
+        // The failed process exited, so its terminal is gone.
+        #expect(try await connection.terminalBuffer(terminal).isEmpty)
     }
 
     @Test func newerVersionEnablesServiceActionsAndStats() async throws {
@@ -176,4 +201,18 @@ func eventually(timeout: Duration = .seconds(2), _ condition: @Sendable () async
         try? await Task.sleep(for: .milliseconds(5))
     }
     return await condition()
+}
+
+
+/// Records the terminal writes a connection receives, per terminal name.
+actor TerminalOutputBox {
+    private var outputs: [String: String] = [:]
+
+    func append(_ text: String, for terminal: String) {
+        outputs[terminal, default: ""] += text
+    }
+
+    func text(for terminal: String) -> String {
+        outputs[terminal] ?? ""
+    }
 }
